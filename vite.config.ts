@@ -40,6 +40,15 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 1600,
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          maplibre: ['maplibre-gl'],
+          charts: ['recharts'],
+          pdf: ['jspdf', 'jspdf-autotable'],
+        },
+      },
+    },
   },
 });

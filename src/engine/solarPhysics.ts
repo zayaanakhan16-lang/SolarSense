@@ -22,6 +22,12 @@ import type {
 export const PANEL_DENSITY_KW_PER_M2 = 0.19;
 /** DC-to-AC plus wiring/soiling/temperature losses baked into a single system ratio. */
 export const PERFORMANCE_RATIO = 0.78;
+/**
+ * Climate APIs report global horizontal irradiation; a south-facing array tilted near latitude
+ * harvests roughly 10% more than that plane at Pakistani latitudes. Without this term the model
+ * lands ~7% under the regional 1,450–1,650 kWh/kWp/yr benchmark.
+ */
+export const PLANE_OF_ARRAY_GAIN = 1.1;
 /** NOCT-style heating offset: cell temperature sits this far above ambient air under load. */
 export const NOCT_OFFSET_C = 18;
 /** Power temperature coefficient of silicon modules, per °C above 25 °C. */
@@ -51,27 +57,30 @@ const SEASON_BY_MONTH: SeasonBand[] = [
 
 export const ZONE_META: Record<
   ZoneKind,
-  { label: string; legend: string; short: string; hex: string; description: string }
+  { label: string; legend: string; short: string; hex: string; chartHex: string; description: string }
 > = {
   primary: {
-    label: 'Zone A — Primary Plates',
+    label: 'Primary Plates',
     legend: 'Zone A · Primary plates',
     short: 'Zone A',
     hex: '#D4B46A',
+    chartHex: '#D4B46A',
     description: 'Unshaded roof core for the main south-facing array',
   },
   secondary: {
-    label: 'Zone B — Secondary Plates',
+    label: 'Secondary Plates',
     legend: 'Zone B · Secondary plates',
     short: 'Zone B',
-    hex: '#5FB39B',
+    hex: '#4F9E86',
+    chartHex: '#4F9E86',
     description: 'Angled, row-spaced plates along the northern band',
   },
   setback: {
-    label: 'Zone C — Setback & Service',
-    legend: 'Zone C · Setback & lanes',
+    label: 'Setback / Clearance',
+    legend: 'Zone C · Setback and lanes',
     short: 'Zone C',
-    hex: '#7C8C84',
+    hex: '#26362E',
+    chartHex: '#425B4F',
     description: 'Parapet clearance, tanks and cleaning walkways — no plates',
   },
 };
@@ -151,7 +160,8 @@ function buildMonthly(
 ): MonthlyGeneration[] {
   return months.map((m) => {
     const { cellTempC, factor } = heatDerating(m.tMaxC);
-    const kwh = recommendedKw * m.peakSunHours * m.days * performanceRatio * factor;
+    const kwh =
+      recommendedKw * m.peakSunHours * m.days * performanceRatio * factor * PLANE_OF_ARRAY_GAIN;
     return {
       monthIndex: m.monthIndex,
       label: m.label,

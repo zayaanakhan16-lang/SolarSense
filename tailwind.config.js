@@ -31,8 +31,8 @@ export default {
         },
         zone: {
           a: '#D4B46A',
-          b: '#5FB39B',
-          c: '#7C8C84',
+          b: '#4F9E86',
+          c: '#26362E',
         },
       },
       fontFamily: {

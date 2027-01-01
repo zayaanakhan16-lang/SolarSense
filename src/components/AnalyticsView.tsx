@@ -81,6 +81,20 @@ function Panel({
   );
 }
 
+function SectionHeading({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="flex flex-wrap items-end justify-between gap-3 border-t border-hairline pt-6">
+      <div>
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+        <p className="mt-1 text-[12px] text-ink-muted">{subtitle}</p>
+      </div>
+      <span className="rounded-full border border-hairline px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-ink-faint">
+        Tier 1 · deterministic
+      </span>
+    </div>
+  );
+}
+
 function EnvironmentStrip({ climate, loading }: { climate: ClimateDataset; loading: boolean }) {
   const dust = dustBand(climate.current.europeanAqi);
   const items = [
@@ -313,7 +327,7 @@ function ZoneDonut({ analysis }: { analysis: SolarAnalysis }) {
                 strokeWidth={2}
               >
                 {data.map((entry) => (
-                  <Cell key={entry.zone} fill={ZONE_META[entry.zone].hex} />
+                  <Cell key={entry.zone} fill={ZONE_META[entry.zone].chartHex} />
                 ))}
               </Pie>
               <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: number, name: string) => [`${value}%`, name]} />
@@ -331,7 +345,7 @@ function ZoneDonut({ analysis }: { analysis: SolarAnalysis }) {
               <span className="flex min-w-0 items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                  style={{ backgroundColor: ZONE_META[entry.zone].hex }}
+                  style={{ backgroundColor: ZONE_META[entry.zone].chartHex }}
                 />
                 <span className="truncate text-[12px] text-ink-muted">{entry.name}</span>
               </span>
@@ -594,6 +608,11 @@ export function AnalyticsView({
           <GenerationChart analysis={analysis} />
           <TemperatureChart analysis={analysis} />
         </div>
+
+        <SectionHeading
+          title="Solar Plate Planning"
+          subtitle="Zone the roof, size the array and read the year from live climate data."
+        />
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
           <ZoneDonut analysis={analysis} />

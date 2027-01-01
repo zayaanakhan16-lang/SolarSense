@@ -135,7 +135,7 @@ export interface SolarAnalysis {
 export interface GridCell {
   id: string;
   kind: ZoneKind;
-  /** Leaflet-ordered ring: [lat, lng]. */
+  /** Map ring in [lat, lng] order; converted to GeoJSON [lng, lat] at render time. */
   ring: Array<[number, number]>;
   center: { lat: number; lng: number };
 }
