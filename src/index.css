@@ -166,12 +166,6 @@ input[type='range']::-moz-range-thumb {
   .card {
     @apply rounded-2xl border border-hairline bg-surface shadow-card;
   }
-  .card-pad {
-    @apply p-5;
-  }
-  .label-caps {
-    @apply text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-muted;
-  }
   .field {
     @apply w-full rounded-xl border border-hairline bg-forest-mid px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-faint outline-none transition focus:border-solar/60 focus:ring-2 focus:ring-solar/15;
   }
@@ -183,20 +177,5 @@ input[type='range']::-moz-range-thumb {
   }
   .btn-ghost {
     @apply btn border-hairline bg-surface px-4 py-2.5 text-ink-muted hover:border-hairline-bright hover:bg-surface-hover hover:text-ink;
-  }
-  .btn-solid {
-    @apply btn border-transparent bg-[#F8FAF8] px-4 py-2.5 text-forest hover:bg-white;
-  }
-  .pill {
-    @apply rounded-full border border-hairline px-3 py-1.5 text-[11px] font-medium transition-colors duration-200;
-  }
-  .pill-active {
-    @apply border-[#F8FAF8] bg-[#F8FAF8] text-forest;
-  }
-  .pill-idle {
-    @apply text-ink-muted hover:border-hairline-bright hover:text-ink;
-  }
-  .glass {
-    @apply border border-hairline bg-surface/95 backdrop-blur-md;
   }
 }

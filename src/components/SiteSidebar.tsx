@@ -1,40 +1,28 @@
 import { useMemo, useState } from 'react';
-import {
-  ArrowUpDown,
-  Filter,
-  MapPin,
-  Plus,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldQuestion,
-  Trash2,
-  X,
-} from 'lucide-react';
-import type { LatLng, QuoteRisk, RiskFilter, Site, SolarAnalysis, SortMode } from '../types/solar';
-import { QUOTE_STATUS_META } from '../engine/solarPhysics';
+import { ArrowUpDown, Filter, MapPin, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import type { LatLng, Site, SiteFilter, SolarAnalysis, SortMode } from '../types/solar';
 import { formatArea, formatKw } from '../utils/format';
 
 interface SiteSidebarProps {
   sites: Site[];
   activeSiteId: string | null;
   analyses: Record<string, SolarAnalysis>;
-  filter: RiskFilter;
+  filter: SiteFilter;
   sort: SortMode;
   search: string;
-  onFilterChange: (filter: RiskFilter) => void;
+  onFilterChange: (filter: SiteFilter) => void;
   onSortChange: (sort: SortMode) => void;
   onSearchChange: (search: string) => void;
   onSelectSite: (id: string) => void;
   onDeleteSite: (id: string) => void;
+  onEditSite: (id: string) => void;
   onStartDrawing: () => void;
 }
 
-const FILTERS: Array<{ id: RiskFilter; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'green', label: 'Green' },
-  { id: 'amber', label: 'Amber' },
-  { id: 'red', label: 'Red' },
+const FILTERS: Array<{ id: SiteFilter; label: string }> = [
+  { id: 'all', label: 'All roofs' },
+  { id: 'large', label: 'Large roofs · 500 m² and up' },
+  { id: 'small', label: 'Small roofs · under 500 m²' },
 ];
 
 const SORTS: Array<{ id: SortMode; label: string }> = [
@@ -42,12 +30,6 @@ const SORTS: Array<{ id: SortMode; label: string }> = [
   { id: 'area', label: 'Area' },
   { id: 'kw', label: 'kW' },
 ];
-
-const RISK_ICON: Record<QuoteRisk, typeof ShieldCheck> = {
-  GREEN: ShieldCheck,
-  AMBER: ShieldQuestion,
-  RED: ShieldAlert,
-};
 
 /** Normalises a roof ring into a compact 44x34 SVG outline thumbnail. */
 export function thumbnailPath(polygon: LatLng[], width = 44, height = 34, pad = 4): string {
@@ -77,17 +59,16 @@ function SiteCard({
   analysis,
   active,
   onSelect,
+  onEdit,
   onDelete,
 }: {
   site: Site;
   analysis: SolarAnalysis | undefined;
   active: boolean;
   onSelect: () => void;
+  onEdit: () => void;
   onDelete: () => void;
 }) {
-  const status = analysis?.quote.status ?? 'GREEN';
-  const meta = QUOTE_STATUS_META[status];
-  const RiskIcon = RISK_ICON[status];
   const path = useMemo(() => thumbnailPath(site.polygon), [site.polygon]);
 
   return (
@@ -101,74 +82,64 @@ function SiteCard({
           onSelect();
         }
       }}
-      className={`group relative cursor-pointer rounded-xl border bg-surface p-3 transition-all duration-200 ${
+      className={`group cursor-pointer rounded-xl border px-3.5 py-3 transition-colors duration-200 ${
         active
-          ? 'border-solar/70 bg-surface-raised shadow-[0_0_0_1px_rgba(212,180,106,0.35),0_14px_30px_-18px_rgba(212,180,106,0.5)]'
-          : 'border-hairline hover:border-hairline-bright hover:bg-surface-raised'
+          ? 'border-solar/70 bg-surface'
+          : 'border-hairline bg-surface/70 hover:border-hairline hover:bg-surface'
       }`}
     >
       <div className="flex items-start gap-3">
-        <div
-          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors duration-200 ${
-            active ? 'border-solar/40 bg-solar/10' : 'border-hairline bg-forest-deep/60'
-          }`}
-        >
-          <svg width="44" height="34" viewBox="0 0 44 34" aria-hidden="true">
-            <defs>
-              <pattern id={`hatch-${site.id}`} width="4" height="4" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
-                <line x1="0" y1="0" x2="0" y2="4" stroke={active ? '#D4B46A' : '#3B5245'} strokeWidth="0.7" />
-              </pattern>
-            </defs>
-            <path d={path} fill={`url(#hatch-${site.id})`} opacity={0.55} />
+        <span className="mt-0.5 flex h-9 w-11 shrink-0 items-center justify-center rounded-lg border border-hairline bg-forest">
+          <svg width="40" height="30" viewBox="0 0 44 34" aria-hidden="true">
             <path
               d={path}
-              fill="none"
-              stroke={active ? '#D4B46A' : '#7E948A'}
-              strokeWidth={active ? 1.5 : 1.1}
+              fill={active ? 'rgba(212,180,106,0.18)' : 'rgba(212,180,106,0.08)'}
+              stroke={active ? '#D4B46A' : '#A98F52'}
+              strokeWidth={1.3}
               strokeLinejoin="round"
             />
           </svg>
-        </div>
+        </span>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-2">
-            <p className={`truncate text-[12.5px] font-medium ${active ? 'text-ink' : 'text-ink/90'}`}>
-              {site.name}
-            </p>
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onDelete();
-              }}
-              aria-label={`Delete ${site.name}`}
-              className="shrink-0 rounded-md p-1 text-ink-faint opacity-0 transition-all duration-150 hover:bg-status-red/10 hover:text-status-red group-hover:opacity-100 focus:opacity-100"
-            >
-              <Trash2 size={12} strokeWidth={1.8} />
-            </button>
-          </div>
-
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-muted">
-            <MapPin size={10} strokeWidth={1.8} className="shrink-0 text-ink-faint" />
-            <span className="truncate">{site.city}</span>
-          </div>
-
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-mono text-[11.5px] font-medium text-solar">
-                {analysis ? formatKw(analysis.recommendedKw) : '— kW'}
-              </span>
-              <span className="text-[10px] text-ink-faint">
-                {analysis ? formatArea(analysis.polygonAreaM2) : ''}
-              </span>
+          <div className="flex items-center justify-between gap-2">
+            <p className="truncate text-[13px] font-medium text-ink">{site.name}</p>
+            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onEdit();
+                }}
+                aria-label={`Edit ${site.name}`}
+                className="rounded-md p-1 text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              >
+                <Pencil size={12} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDelete();
+                }}
+                aria-label={`Delete ${site.name}`}
+                className="rounded-md p-1 text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              >
+                <Trash2 size={12} strokeWidth={1.8} />
+              </button>
             </div>
-            <span
-              className={`flex items-center gap-1 rounded-full border px-1.5 py-[2px] text-[9px] font-semibold tracking-[0.06em] ${meta.border} ${meta.bg} ${meta.text}`}
-            >
-              <RiskIcon size={9} strokeWidth={2.4} />
-              {meta.label}
-            </span>
           </div>
+
+          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11.5px] text-ink-muted">
+            <MapPin size={10} strokeWidth={1.8} className="shrink-0 text-ink-faint" />
+            {site.city}
+          </p>
+
+          <p className="mt-1 flex items-baseline gap-1.5 text-[11.5px] text-ink-muted">
+            <span className="font-mono text-solar">{analysis ? formatKw(analysis.recommendedKw) : '— kW'}</span>
+            <span className="text-ink-faint">·</span>
+            <span className="font-mono">{analysis ? formatArea(analysis.polygonAreaM2) : '— m²'}</span>
+          </p>
         </div>
       </div>
     </div>
@@ -187,117 +158,137 @@ export function SiteSidebar({
   onSearchChange,
   onSelectSite,
   onDeleteSite,
+  onEditSite,
   onStartDrawing,
 }: SiteSidebarProps) {
-  const [showSort, setShowSort] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
 
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
     const filtered = sites.filter((site) => {
       const matchesTerm =
-        term.length === 0 ||
-        site.name.toLowerCase().includes(term) ||
-        site.city.toLowerCase().includes(term);
+        term.length === 0 || site.name.toLowerCase().includes(term) || site.city.toLowerCase().includes(term);
       if (!matchesTerm) return false;
-      if (filter === 'all') return true;
-      const status = analyses[site.id]?.quote.status;
-      return status?.toLowerCase() === filter;
+      const area = analyses[site.id]?.polygonAreaM2 ?? 0;
+      if (filter === 'large') return area >= 500;
+      if (filter === 'small') return area < 500;
+      return true;
     });
 
     return [...filtered].sort((a, b) => {
       if (sort === 'name') return a.name.localeCompare(b.name);
-      if (sort === 'area') {
-        return (analyses[b.id]?.polygonAreaM2 ?? 0) - (analyses[a.id]?.polygonAreaM2 ?? 0);
-      }
+      if (sort === 'area') return (analyses[b.id]?.polygonAreaM2 ?? 0) - (analyses[a.id]?.polygonAreaM2 ?? 0);
       return (analyses[b.id]?.recommendedKw ?? 0) - (analyses[a.id]?.recommendedKw ?? 0);
     });
   }, [sites, analyses, filter, sort, search]);
 
   return (
-    <aside className="flex h-full w-[310px] shrink-0 flex-col border-l border-hairline bg-forest-mid/80">
-      <div className="border-b border-hairline px-4 pb-3 pt-4">
+    <aside className="flex h-full w-[318px] shrink-0 flex-col border-l border-hairline bg-forest">
+      <div className="px-5 pb-4 pt-5">
         <div className="flex items-center justify-between">
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-[12.5px] font-semibold tracking-[0.01em] text-ink">Site List</h2>
-            <span className="rounded-full bg-solar/12 px-1.5 py-[1px] font-mono text-[9.5px] text-solar">
-              {sites.length}
-            </span>
-          </div>
+          <h2 className="text-[13.5px] font-semibold text-ink">Site List</h2>
           <button
             type="button"
             onClick={onStartDrawing}
-            className="flex items-center gap-1 rounded-lg border border-hairline px-2 py-1 text-[10.5px] text-ink-muted transition-colors duration-200 hover:border-solar/50 hover:text-solar"
+            className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 text-[11.5px] text-ink-muted transition-colors duration-200 hover:border-solar/50 hover:text-solar"
           >
-            <Plus size={11} strokeWidth={2} />
+            <Plus size={12} strokeWidth={2} />
             New roof
           </button>
         </div>
 
-        <div className="relative mt-3">
-          <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-faint" strokeWidth={1.8} />
+        <div className="relative mt-4">
+          <Search
+            size={13}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint"
+            strokeWidth={1.8}
+          />
           <input
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
-            placeholder="Search sites..."
-            className="w-full rounded-lg border border-hairline bg-forest-deep/70 py-1.5 pl-8 pr-7 text-[11.5px] text-ink placeholder:text-ink-faint outline-none transition-colors duration-200 focus:border-solar/50"
+            placeholder="Search roofs..."
+            className="w-full rounded-xl border border-hairline bg-surface py-2 pl-9 pr-8 text-[12px] text-ink outline-none transition-colors duration-200 placeholder:text-ink-faint focus:border-solar/50"
           />
           {search.length > 0 && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-faint hover:text-ink"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-faint transition-colors duration-150 hover:text-ink"
             >
-              <X size={11} strokeWidth={2} />
+              <X size={12} strokeWidth={2} />
             </button>
           )}
         </div>
 
-        <div className="mt-2.5 flex items-center gap-1.5">
-          <div className="flex flex-1 items-center gap-1 rounded-lg border border-hairline bg-forest-deep/40 p-0.5">
-            <Filter size={10} className="ml-1.5 shrink-0 text-ink-faint" strokeWidth={2} />
-            {FILTERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onFilterChange(item.id)}
-                className={`flex-1 rounded-md px-1 py-1 text-[10px] font-medium transition-all duration-150 ${
-                  filter === item.id ? 'bg-[#F8FAF8] text-forest' : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+        <div className="mt-2.5 flex items-center gap-2">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setFilterOpen((prev) => !prev);
+                setSortOpen(false);
+              }}
+              aria-expanded={filterOpen}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors duration-200 ${
+                filter === 'all'
+                  ? 'border-hairline text-ink-muted hover:text-ink'
+                  : 'border-solar/50 text-solar'
+              }`}
+            >
+              <Filter size={11} strokeWidth={1.9} />
+              Filter
+            </button>
+            {filterOpen && (
+              <div className="absolute left-0 top-full z-20 mt-1.5 w-[214px] overflow-hidden rounded-xl border border-hairline bg-surface shadow-card">
+                {FILTERS.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => {
+                      onFilterChange(option.id);
+                      setFilterOpen(false);
+                    }}
+                    className={`block w-full px-3 py-2 text-left text-[11.5px] transition-colors duration-150 hover:bg-surface-hover ${
+                      filter === option.id ? 'text-solar' : 'text-ink-muted'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="relative">
             <button
               type="button"
-              onClick={() => setShowSort((prev) => !prev)}
-              aria-label="Sort sites"
-              aria-expanded={showSort}
-              className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-medium transition-colors duration-200 ${
-                showSort ? 'border-solar/50 text-solar' : 'border-hairline text-ink-muted hover:text-ink'
-              }`}
+              onClick={() => {
+                setSortOpen((prev) => !prev);
+                setFilterOpen(false);
+              }}
+              aria-expanded={sortOpen}
+              className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 text-[11.5px] text-ink-muted transition-colors duration-200 hover:text-ink"
             >
-              <ArrowUpDown size={10} strokeWidth={2} />
-              {SORTS.find((s) => s.id === sort)?.label}
+              <ArrowUpDown size={11} strokeWidth={1.9} />
+              {SORTS.find((option) => option.id === sort)?.label}
             </button>
-            {showSort && (
-              <div className="absolute right-0 top-full z-20 mt-1 w-[86px] animate-scale-in overflow-hidden rounded-lg border border-hairline bg-surface shadow-float">
-                {SORTS.map((item) => (
+            {sortOpen && (
+              <div className="absolute left-0 top-full z-20 mt-1.5 w-[118px] overflow-hidden rounded-xl border border-hairline bg-surface shadow-card">
+                {SORTS.map((option) => (
                   <button
-                    key={item.id}
+                    key={option.id}
                     type="button"
                     onClick={() => {
-                      onSortChange(item.id);
-                      setShowSort(false);
+                      onSortChange(option.id);
+                      setSortOpen(false);
                     }}
-                    className={`block w-full px-2.5 py-1.5 text-left text-[10.5px] transition-colors duration-150 hover:bg-surface-hover ${
-                      sort === item.id ? 'text-solar' : 'text-ink-muted'
+                    className={`block w-full px-3 py-2 text-left text-[11.5px] transition-colors duration-150 hover:bg-surface-hover ${
+                      sort === option.id ? 'text-solar' : 'text-ink-muted'
                     }`}
                   >
-                    {item.label}
+                    {option.label}
                   </button>
                 ))}
               </div>
@@ -306,7 +297,7 @@ export function SiteSidebar({
         </div>
       </div>
 
-      <div className="flex-1 space-y-2 overflow-y-auto px-3 py-3">
+      <div className="flex-1 space-y-2 overflow-y-auto px-4 pb-4">
         {visible.map((site) => (
           <SiteCard
             key={site.id}
@@ -314,26 +305,24 @@ export function SiteSidebar({
             analysis={analyses[site.id]}
             active={site.id === activeSiteId}
             onSelect={() => onSelectSite(site.id)}
+            onEdit={() => onEditSite(site.id)}
             onDelete={() => onDeleteSite(site.id)}
           />
         ))}
         {visible.length === 0 && (
-          <div className="mt-8 rounded-xl border border-dashed border-hairline px-4 py-8 text-center">
-            <p className="text-[11.5px] text-ink-muted">No sites match this filter.</p>
-            <p className="mt-1 text-[10.5px] text-ink-faint">
-              Draw a roof polygon on the map to start an audit.
+          <div className="mt-6 rounded-xl border border-dashed border-hairline px-5 py-10 text-center">
+            <p className="text-[12px] text-ink-muted">
+              {sites.length === 0 ? 'No roofs yet.' : 'No roofs match this filter.'}
             </p>
+            <p className="mt-1.5 text-[11.5px] text-ink-faint">Draw a roof polygon on the map to start planning.</p>
           </div>
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-hairline px-4 py-2.5">
-        <span className="text-[10.5px] text-ink-faint">
+      <div className="border-t border-hairline px-5 py-3">
+        <span className="text-[11.5px] text-ink-faint">
           {visible.length} site{visible.length === 1 ? '' : 's'}
           {visible.length !== sites.length ? ` of ${sites.length}` : ''}
-        </span>
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-ink-faint">
-          {sort === 'kw' ? 'sorted by kW' : sort === 'area' ? 'sorted by area' : 'sorted by name'}
         </span>
       </div>
     </aside>

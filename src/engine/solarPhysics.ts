@@ -4,22 +4,21 @@ import centroid from '@turf/centroid';
 import booleanPointInPolygon from '@turf/boolean-point-in-polygon';
 import type { Feature, Polygon } from 'geojson';
 import type {
+  ArrayPlan,
   ClimateDataset,
   GridCell,
   LatLng,
   MonthlyGeneration,
-  QuoteRisk,
-  QuoteVerification,
-  RadarScore,
+  RoofLayout,
   SeasonBand,
   Site,
   SolarAnalysis,
-  SpatialGrid,
+  SolarPlate,
   ZoneAllocation,
   ZoneKind,
 } from '../types/solar';
 
-/** Approximate peak panel density of modern mono-PERC modules, kW per m² of usable roof. */
+/** Approximate peak plate density of modern mono-PERC modules, kW per m² of usable roof. */
 export const PANEL_DENSITY_KW_PER_M2 = 0.19;
 /** DC-to-AC plus wiring/soiling/temperature losses baked into a single system ratio. */
 export const PERFORMANCE_RATIO = 0.78;
@@ -29,8 +28,11 @@ export const NOCT_OFFSET_C = 18;
 export const HEAT_COEFF_PER_C = 0.0035;
 /** Hard floor for heat derating, mirrors realistic ventilated-mount behaviour. */
 export const HEAT_DERATING_FLOOR = 0.75;
-/** Assumed annual load intensity of the building served, kWh per m² of gross roof area. */
-export const ASSUMED_LOAD_KWH_PER_M2 = 240;
+/** Standard module footprint used for the map plate layout, metres. */
+export const PLATE_W_M = 2.28;
+export const PLATE_H_M = 1.13;
+/** Edge clearance kept free of plates for parapets, tanks and cleaning access. */
+export const SETBACK_M = 1.2;
 
 const SEASON_BY_MONTH: SeasonBand[] = [
   'winter',
@@ -47,59 +49,36 @@ const SEASON_BY_MONTH: SeasonBand[] = [
   'winter',
 ];
 
-export const QUOTE_STATUS_META: Record<
-  QuoteRisk,
-  { label: string; hex: string; text: string; border: string; bg: string; blurb: string }
+export const ZONE_META: Record<
+  ZoneKind,
+  { label: string; legend: string; short: string; hex: string; description: string }
 > = {
-  GREEN: {
-    label: 'GREEN',
-    hex: '#34D399',
-    text: 'text-status-green',
-    border: 'border-status-green/40',
-    bg: 'bg-status-green/10',
-    blurb: 'Quote matches physics',
-  },
-  AMBER: {
-    label: 'AMBER',
-    hex: '#FBBF24',
-    text: 'text-status-amber',
-    border: 'border-status-amber/40',
-    bg: 'bg-status-amber/10',
-    blurb: 'Optimistic claim',
-  },
-  RED: {
-    label: 'RED',
-    hex: '#F87171',
-    text: 'text-status-red',
-    border: 'border-status-red/40',
-    bg: 'bg-status-red/10',
-    blurb: 'Inflated quote',
-  },
-};
-
-export const ZONE_META: Record<ZoneKind, { label: string; hex: string; description: string }> = {
-  optimal: {
-    label: 'Optimal PV Zone',
+  primary: {
+    label: 'Zone A — Primary Plates',
+    legend: 'Zone A · Primary plates',
+    short: 'Zone A',
     hex: '#D4B46A',
-    description: 'Unshaded, structurally sound array field',
+    description: 'Unshaded roof core for the main south-facing array',
+  },
+  secondary: {
+    label: 'Zone B — Secondary Plates',
+    legend: 'Zone B · Secondary plates',
+    short: 'Zone B',
+    hex: '#5FB39B',
+    description: 'Angled, row-spaced plates along the northern band',
   },
   setback: {
-    label: 'Obstacle / Water Tank Setback',
-    hex: '#60A5FA',
-    description: 'Tanks, AC plant, stair wells, maintenance access',
-  },
-  buffer: {
-    label: 'Edge / High-Heat Buffer',
-    hex: '#F87171',
-    description: 'Parapet shadow band and hot-edge ventilation strip',
+    label: 'Zone C — Setback & Service',
+    legend: 'Zone C · Setback & lanes',
+    short: 'Zone C',
+    hex: '#7C8C84',
+    description: 'Parapet clearance, tanks and cleaning walkways — no plates',
   },
 };
 
 function toPolygonFeature(polygon: LatLng[]): Feature<Polygon> {
   const ring: number[][] = polygon.map((p) => [p.lng, p.lat]);
-  if (ring.length > 0) {
-    ring.push([ring[0][0], ring[0][1]]);
-  }
+  if (ring.length > 0) ring.push([ring[0][0], ring[0][1]]);
   return {
     type: 'Feature',
     properties: {},
@@ -144,7 +123,7 @@ export function polygonBbox(polygon: LatLng[]): [number, number, number, number]
 }
 
 export function metersPerDegree(lat: number): { lat: number; lng: number } {
-  const latM = 111132.92 - 559.82 * Math.cos(2 * (lat * Math.PI) / 180);
+  const latM = 111132.92 - 559.82 * Math.cos((2 * lat * Math.PI) / 180);
   const lngM = 111412.84 * Math.cos((lat * Math.PI) / 180) - 93.5 * Math.cos((3 * lat * Math.PI) / 180);
   return { lat: latM, lng: Math.max(1, Math.abs(lngM)) };
 }
@@ -153,10 +132,7 @@ export function metersPerDegree(lat: number): { lat: number; lng: number } {
 export function heatDerating(tMaxC: number): { cellTempC: number; factor: number } {
   const cellTempC = tMaxC + NOCT_OFFSET_C;
   const excess = Math.max(0, cellTempC - 25);
-  return {
-    cellTempC,
-    factor: Math.max(HEAT_DERATING_FLOOR, 1 - HEAT_COEFF_PER_C * excess),
-  };
+  return { cellTempC, factor: Math.max(HEAT_DERATING_FLOOR, 1 - HEAT_COEFF_PER_C * excess) };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -193,99 +169,6 @@ function buildMonthly(
   });
 }
 
-export function verifyQuote(
-  vendorPromisedMonthlyKwh: number,
-  vendorQuotedKw: number,
-  physicsAvgMonthlyKwh: number,
-  recommendedKw: number,
-): QuoteVerification {
-  const safePhysics = Math.max(1, physicsAvgMonthlyKwh);
-  const safeRecommended = Math.max(0.5, recommendedKw);
-  const overstatementPct = ((vendorPromisedMonthlyKwh - safePhysics) / safePhysics) * 100;
-  const capacityRatio = vendorQuotedKw / safeRecommended;
-
-  const reasons: string[] = [];
-  let status: QuoteRisk = 'GREEN';
-
-  if (overstatementPct > 25) {
-    status = 'RED';
-    reasons.push(
-      `Promised output is ${overstatementPct.toFixed(1)}% above the physics baseline — beyond the 25% credibility ceiling.`,
-    );
-  }
-  if (vendorQuotedKw > safeRecommended * 1.1) {
-    status = 'RED';
-    reasons.push(
-      `Quoted ${vendorQuotedKw.toFixed(1)} kW exceeds the roof's ${safeRecommended.toFixed(1)} kW usable capacity by ${((capacityRatio - 1) * 100).toFixed(0)}%.`,
-    );
-  }
-  if (status !== 'RED' && overstatementPct > 10) {
-    status = 'AMBER';
-    reasons.push(
-      `Promised output is ${overstatementPct.toFixed(1)}% above the physics baseline — optimistic but within the 25% band.`,
-    );
-  }
-  if (status === 'GREEN') {
-    if (overstatementPct < -10) {
-      reasons.push(
-        `Promised output is ${Math.abs(overstatementPct).toFixed(1)}% below the physics baseline — the vendor is under-selling the array.`,
-      );
-    } else {
-      reasons.push(
-        `Promised output sits within ±10% of the physics baseline (${overstatementPct >= 0 ? '+' : ''}${overstatementPct.toFixed(1)}%).`,
-      );
-    }
-    reasons.push(
-      `Quoted ${vendorQuotedKw.toFixed(1)} kW fits inside the ${safeRecommended.toFixed(1)} kW roof capacity envelope.`,
-    );
-  }
-
-  const headline =
-    status === 'GREEN'
-      ? 'Quote is physically realistic'
-      : status === 'AMBER'
-        ? 'Quote is optimistic — verify the assumptions'
-        : 'Quote is inflated — escalate to engineering review';
-
-  return {
-    status,
-    physicsAvgMonthlyKwh,
-    vendorPromisedMonthlyKwh,
-    overstatementPct,
-    capacityRatio,
-    vendorQuotedKw,
-    recommendedKw,
-    headline,
-    reasons,
-  };
-}
-
-function computeRadar(
-  climate: ClimateDataset,
-  heatFactor: number,
-  usableFactor: number,
-  density: Site['settings']['solarDensity'],
-  current: ClimateDataset['current'],
-): RadarScore[] {
-  const irradianceScore = clamp(((climate.annualIrradiationKwhM2 - 1200) / 900) * 100, 4, 100);
-  const heatScore = clamp(((heatFactor - HEAT_DERATING_FLOOR) / (1 - HEAT_DERATING_FLOOR)) * 100, 4, 100);
-  const geometryScore = clamp(
-    (usableFactor - 0.35) / 0.5 * 70 + clamp((usableFactor - 0.4) * 60, 0, 30),
-    4,
-    100,
-  );
-  const dustScore = clamp(100 - (current.pm25 ?? 25) * 1.7, 4, 100);
-  const feederScore = density === 'Low' ? 88 : density === 'Medium' ? 60 : 30;
-
-  return [
-    { metric: 'Irradiance', score: Math.round(irradianceScore) },
-    { metric: 'Heat Resilience', score: Math.round(heatScore) },
-    { metric: 'Roof Geometry', score: Math.round(geometryScore) },
-    { metric: 'Dust / AQI', score: Math.round(dustScore) },
-    { metric: 'Feeder Headroom', score: Math.round(feederScore) },
-  ];
-}
-
 function distancePointToSegmentM(p: LatLng, a: LatLng, b: LatLng, mPerDeg: { lat: number; lng: number }): number {
   const px = (p.lng - a.lng) * mPerDeg.lng;
   const py = (p.lat - a.lat) * mPerDeg.lat;
@@ -293,9 +176,7 @@ function distancePointToSegmentM(p: LatLng, a: LatLng, b: LatLng, mPerDeg: { lat
   const by = (b.lat - a.lat) * mPerDeg.lat;
   const lenSq = bx * bx + by * by;
   const t = lenSq === 0 ? 0 : clamp((px * bx + py * by) / lenSq, 0, 1);
-  const dx = px - bx * t;
-  const dy = py - by * t;
-  return Math.hypot(dx, dy);
+  return Math.hypot(px - bx * t, py - by * t);
 }
 
 function distanceToBoundaryM(p: LatLng, ring: LatLng[], mPerDeg: { lat: number; lng: number }): number {
@@ -312,65 +193,89 @@ function distanceM(a: LatLng, b: LatLng, mPerDeg: { lat: number; lng: number }):
   return Math.hypot((a.lng - b.lng) * mPerDeg.lng, (a.lat - b.lat) * mPerDeg.lat);
 }
 
+interface RoofContext {
+  polygon: LatLng[];
+  feature: Feature<Polygon>;
+  centroid: LatLng;
+  mPerDeg: { lat: number; lng: number };
+  spanM: number;
+  obstacleSeeds: LatLng[];
+  obstacleRadiusM: number;
+}
+
+function roofContext(polygon: LatLng[], grossArea: number): RoofContext {
+  const c = polygonCentroid(polygon);
+  const mPerDeg = metersPerDegree(c.lat);
+  const spanM = Math.sqrt(Math.max(grossArea, 1));
+  const feature = toPolygonFeature(polygon);
+
+  // Two deterministic service volumes (tank / stair core) anchored to the roof centroid.
+  const seeds: LatLng[] = [];
+  for (const [ox, oy] of [
+    [0.29, 0.24],
+    [-0.3, -0.26],
+  ] as Array<[number, number]>) {
+    const seed = { lat: c.lat + (oy * spanM) / mPerDeg.lat, lng: c.lng + (ox * spanM) / mPerDeg.lng };
+    if (booleanPointInPolygon([seed.lng, seed.lat], feature)) seeds.push(seed);
+  }
+
+  return {
+    polygon,
+    feature,
+    centroid: c,
+    mPerDeg,
+    spanM,
+    obstacleSeeds: seeds,
+    obstacleRadiusM: Math.max(2.4, spanM * 0.14),
+  };
+}
+
+function classifyZone(point: LatLng, ctx: RoofContext, laneRow: boolean): ZoneKind {
+  const nearEdge = distanceToBoundaryM(point, ctx.polygon, ctx.mPerDeg) < SETBACK_M;
+  const nearObstacle = ctx.obstacleSeeds.some((s) => distanceM(point, s, ctx.mPerDeg) < ctx.obstacleRadiusM);
+  if (nearEdge || nearObstacle || laneRow) return 'setback';
+  return point.lat >= ctx.centroid.lat ? 'secondary' : 'primary';
+}
+
 /**
- * Deterministic colour-coded zoning grid clipped to the roof polygon.
- * Classification order: obstacle seed proximity → boundary buffer → optimal array field.
+ * Deterministic roof zoning grid plus the plate layout clipped inside the roof polygon.
+ * Zone C always wins over B and A so walkways, parapet clearance and service volumes stay clear.
  */
-export function generateSpatialGrid(
+export function generateRoofLayout(
   polygon: LatLng[],
+  plateCount: number,
   options: { targetCells?: number; maxCells?: number } = {},
-): SpatialGrid {
-  const empty: SpatialGrid = { cells: [], totals: { optimal: 0, setback: 0, buffer: 0 } };
+): RoofLayout {
+  const empty: RoofLayout = {
+    cells: [],
+    totals: { primary: 0, secondary: 0, setback: 0 },
+    plates: [],
+    plateTotals: { primary: 0, secondary: 0 },
+  };
   if (polygon.length < 3) return empty;
 
   const grossArea = polygonAreaM2(polygon);
   if (grossArea <= 1) return empty;
 
-  const c = polygonCentroid(polygon);
-  const mPerDeg = metersPerDegree(c.lat);
+  const ctx = roofContext(polygon, grossArea);
   const targetCells = options.targetCells ?? 170;
   const maxCells = options.maxCells ?? 700;
   const cellM = clamp(Math.sqrt(grossArea / targetCells), 1.1, 9);
-
-  const feature = toPolygonFeature(polygon);
   const [minLng, minLat, maxLng, maxLat] = polygonBbox(polygon);
-  const stepLat = cellM / mPerDeg.lat;
-  const stepLng = cellM / mPerDeg.lng;
-
-  const seeds: LatLng[] = [];
-  const spanM = Math.sqrt(grossArea);
-  const obstacleOffsets: Array<[number, number]> = [
-    [0.29, 0.24],
-    [-0.3, -0.26],
-  ];
-  for (const [ox, oy] of obstacleOffsets) {
-    const seed: LatLng = {
-      lat: c.lat + (oy * spanM) / mPerDeg.lat,
-      lng: c.lng + (ox * spanM) / mPerDeg.lng,
-    };
-    if (booleanPointInPolygon([seed.lng, seed.lat], feature)) seeds.push(seed);
-  }
-  const obstacleRadiusM = Math.max(cellM * 2.2, spanM * 0.14);
 
   const cells: GridCell[] = [];
-  const totals: Record<ZoneKind, number> = { optimal: 0, setback: 0, buffer: 0 };
-  const edgeThreshold = cellM * 1.25;
+  const totals: Record<ZoneKind, number> = { primary: 0, secondary: 0, setback: 0 };
+  const stepLat = cellM / ctx.mPerDeg.lat;
+  const stepLng = cellM / ctx.mPerDeg.lng;
 
   let row = 0;
   for (let lat = minLat + stepLat / 2; lat <= maxLat; lat += stepLat) {
     let col = 0;
+    const laneRow = row % 7 === 4;
     for (let lng = minLng + stepLng / 2; lng <= maxLng; lng += stepLng) {
-      const point: LatLng = { lat, lng };
-      if (booleanPointInPolygon([lng, lat], feature)) {
-        if (cells.length >= maxCells) break;
-
-        const nearSeed = seeds.some((s) => distanceM(point, s, mPerDeg) < obstacleRadiusM);
-        const nearEdge = distanceToBoundaryM(point, polygon, mPerDeg) < edgeThreshold;
-
-        let kind: ZoneKind = 'optimal';
-        if (nearSeed) kind = 'setback';
-        else if (nearEdge) kind = 'buffer';
-
+      if (booleanPointInPolygon([lng, lat], ctx.feature) && cells.length < maxCells) {
+        const point = { lat, lng };
+        const kind = classifyZone(point, ctx, laneRow);
         const halfLat = stepLat / 2;
         const halfLng = stepLng / 2;
         cells.push({
@@ -391,86 +296,207 @@ export function generateSpatialGrid(
     row += 1;
   }
 
-  return { cells, totals };
+  const plates = placePlates(ctx, grossArea, plateCount);
+  const plateTotals = plates.reduce(
+    (acc, plate) => {
+      acc[plate.zone] += 1;
+      return acc;
+    },
+    { primary: 0, secondary: 0 },
+  );
+
+  return { cells, totals, plates, plateTotals };
+}
+
+/** Row-major module sweep with cleaning lanes, giving a realistic (not over-packed) plate plan. */
+function sweepPlates(
+  ctx: RoofContext,
+  slotW: number,
+  slotH: number,
+  target: number,
+): SolarPlate[] {
+  const [minLng, minLat, maxLng, maxLat] = polygonBbox(ctx.polygon);
+  const stepLat = slotH / ctx.mPerDeg.lat;
+  const stepLng = slotW / ctx.mPerDeg.lng;
+  const halfW = PLATE_W_M / 2 / ctx.mPerDeg.lng;
+  const halfH = PLATE_H_M / 2 / ctx.mPerDeg.lat;
+
+  const plates: SolarPlate[] = [];
+  let row = 0;
+  for (let lat = minLat + stepLat / 2; lat <= maxLat && plates.length < target; lat += stepLat) {
+    let col = 0;
+    const laneRow = row % 8 === 7;
+    for (let lng = minLng + stepLng / 2; lng <= maxLng && plates.length < target; lng += stepLng) {
+      if (!laneRow && booleanPointInPolygon([lng, lat], ctx.feature)) {
+        const kind = classifyZone({ lat, lng }, ctx, false);
+        if (kind !== 'setback') {
+          plates.push({
+            id: `plate-${row}-${col}`,
+            zone: kind,
+            ring: [
+              [lat - halfH, lng - halfW],
+              [lat - halfH, lng + halfW],
+              [lat + halfH, lng + halfW],
+              [lat + halfH, lng - halfW],
+            ],
+            center: { lat, lng },
+          });
+        }
+      }
+      col += 1;
+    }
+    row += 1;
+  }
+  return plates;
+}
+
+/** Tightens the row/column pitch until the requested plate count fits inside the usable roof. */
+function placePlates(ctx: RoofContext, grossArea: number, plateCount: number): SolarPlate[] {
+  const target = Math.max(0, Math.round(plateCount));
+  if (target === 0) return [];
+
+  const slotArea = Math.max(PLATE_W_M * PLATE_H_M, grossArea / target);
+  let slotW = Math.sqrt(slotArea * (PLATE_W_M / PLATE_H_M));
+  let slotH = slotArea / slotW;
+  const minW = PLATE_W_M * 1.06;
+  const minH = PLATE_H_M * 1.12;
+
+  let best: SolarPlate[] = [];
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const plates = sweepPlates(ctx, slotW, slotH, target);
+    if (plates.length >= target) return plates;
+    if (plates.length > best.length) best = plates;
+    const nextW = Math.max(minW, slotW * 0.9);
+    const nextH = Math.max(minH, slotH * 0.9);
+    if (nextW === slotW && nextH === slotH) break;
+    slotW = nextW;
+    slotH = nextH;
+  }
+  return best;
 }
 
 function zoneAllocation(totals: Record<ZoneKind, number>, grossArea: number): ZoneAllocation {
-  const total = totals.optimal + totals.setback + totals.buffer;
+  const total = totals.primary + totals.secondary + totals.setback;
   if (total === 0) {
     return {
-      optimalPct: 68,
+      primaryPct: 62,
+      secondaryPct: 24,
       setbackPct: 14,
-      bufferPct: 18,
-      optimalM2: grossArea * 0.68,
+      primaryM2: grossArea * 0.62,
+      secondaryM2: grossArea * 0.24,
       setbackM2: grossArea * 0.14,
-      bufferM2: grossArea * 0.18,
     };
   }
-  const optimalPct = (totals.optimal / total) * 100;
+  const primaryPct = (totals.primary / total) * 100;
+  const secondaryPct = (totals.secondary / total) * 100;
   const setbackPct = (totals.setback / total) * 100;
-  const bufferPct = (totals.buffer / total) * 100;
   return {
-    optimalPct,
+    primaryPct,
+    secondaryPct,
     setbackPct,
-    bufferPct,
-    optimalM2: (grossArea * optimalPct) / 100,
+    primaryM2: (grossArea * primaryPct) / 100,
+    secondaryM2: (grossArea * secondaryPct) / 100,
     setbackM2: (grossArea * setbackPct) / 100,
-    bufferM2: (grossArea * bufferPct) / 100,
   };
 }
 
-export function computeAnalysis(site: Site, climate: ClimateDataset, grid?: SpatialGrid): SolarAnalysis {
+/** Steepest shadow-casting sun of the year: winter-solstice solar noon. */
+function winterNoonAltitudeDeg(lat: number): number {
+  return clamp(90 - Math.abs(lat) - 23.45, 12, 85);
+}
+
+function buildArrayPlan(
+  latitude: number,
+  plateWatts: number,
+  plateTotals: { primary: number; secondary: number },
+  density: Site['settings']['solarDensity'],
+  recommendedKw: number,
+): ArrayPlan {
+  const tiltDeg = clamp(Math.round(Math.abs(latitude)), 10, 30);
+  const altitudeRad = (winterNoonAltitudeDeg(latitude) * Math.PI) / 180;
+  const tiltRad = (tiltDeg * Math.PI) / 180;
+  const rowPitchM = clamp(
+    PLATE_H_M * Math.sin(tiltRad) + (PLATE_H_M * Math.cos(tiltRad)) / Math.tan(altitudeRad),
+    1.2,
+    4.5,
+  );
+
+  const inverterKw = Math.max(1, Math.round(recommendedKw * 0.85 * 10) / 10);
+  const systemType =
+    density === 'Low'
+      ? 'Grid-tied with net metering'
+      : density === 'Medium'
+        ? 'Grid-tied inverter, battery-ready'
+        : 'Hybrid inverter with battery bank';
+
+  const systemNote =
+    density === 'Low'
+      ? `Low feeder saturation: a ${inverterKw} kW grid-tied inverter with net metering keeps the capex lowest.`
+      : density === 'Medium'
+        ? `Moderate feeder saturation: use a ${inverterKw} kW hybrid-ready inverter so storage can be added without rewiring.`
+        : `Dense solar neighbourhood: plan a ${inverterKw} kW hybrid inverter with a small battery bank to ride out evening peaks and load-shedding.`;
+
+  const clearanceNote =
+    'Keep 1 m clear along parapets, tanks and stair cores, and keep a 0.8 m cleaning walkway every six plate rows.';
+
+  return {
+    tiltDeg,
+    azimuthDeg: 180,
+    rowPitchM: Math.round(rowPitchM * 100) / 100,
+    plateWatts,
+    plateW: PLATE_W_M,
+    plateH: PLATE_H_M,
+    primaryPlates: plateTotals.primary,
+    secondaryPlates: plateTotals.secondary,
+    systemType,
+    systemNote,
+    clearanceNote,
+  };
+}
+
+export function computeAnalysis(site: Site, climate: ClimateDataset, layout?: RoofLayout): SolarAnalysis {
   const grossArea = polygonAreaM2(site.polygon);
   const usableFactor = clamp(site.settings.usableRoofFactor, 0.4, 0.85);
   const usableAreaM2 = grossArea * usableFactor;
   const recommendedKw = usableAreaM2 * PANEL_DENSITY_KW_PER_M2;
+  const panelWatts = clamp(site.settings.panelWatts || 585, 250, 800);
+  const plateCount = Math.round((recommendedKw * 1000) / panelWatts);
 
   const monthly = buildMonthly(climate.months, recommendedKw, PERFORMANCE_RATIO, site.settings.electricityTariffPkr);
   const annualKwh = monthly.reduce((sum, m) => sum + m.kwh, 0);
   const annualSavingsPkr = monthly.reduce((sum, m) => sum + m.savingsPkr, 0);
-  const avgMonthlyKwh = monthly.length > 0 ? annualKwh / monthly.length : 0;
-  const avgMonthlySavingsPkr = monthly.length > 0 ? annualSavingsPkr / monthly.length : 0;
 
-  const annualMaxAvg =
+  const annualAvgMax =
     climate.months.length > 0 ? climate.months.reduce((s, m) => s + m.tMaxC, 0) / climate.months.length : 32;
-  const annualHeat = heatDerating(annualMaxAvg);
+  const annualHeat = heatDerating(annualAvgMax);
   const avgHeatFactor =
     monthly.length > 0 ? monthly.reduce((s, m) => s + m.heatDeratingFactor, 0) / monthly.length : annualHeat.factor;
 
-  const estPaybackYears =
-    (recommendedKw * 1000 * site.settings.systemCostPerWattPkr) / Math.max(1, annualSavingsPkr);
-
-  const assumedLoadKwh = Math.max(1, grossArea * ASSUMED_LOAD_KWH_PER_M2);
-  const billOffsetPct = clamp((annualKwh / assumedLoadKwh) * 100, 0, 100);
-
-  const quote = verifyQuote(
-    site.settings.vendorPromisedMonthlyKwh,
-    site.settings.vendorQuotedKw,
-    avgMonthlyKwh,
-    recommendedKw,
-  );
-
-  const derivedGrid = grid ?? generateSpatialGrid(site.polygon);
-  const allocation = zoneAllocation(derivedGrid.totals, grossArea);
+  const derivedLayout = layout ?? generateRoofLayout(site.polygon, plateCount);
+  const placedPlates = derivedLayout.plateTotals.primary + derivedLayout.plateTotals.secondary;
 
   return {
     polygonAreaM2: grossArea,
     usableAreaM2,
     recommendedKw,
+    plateCount: placedPlates > 0 ? placedPlates : plateCount,
     performanceRatio: PERFORMANCE_RATIO,
     avgCellTempC: annualHeat.cellTempC,
     heatDeratingFactor: avgHeatFactor,
     heatDeratingPct: (1 - avgHeatFactor) * 100,
     annualKwh,
     annualSavingsPkr,
-    avgMonthlyKwh,
-    avgMonthlySavingsPkr,
-    estPaybackYears,
-    billOffsetPct,
+    avgMonthlyKwh: monthly.length > 0 ? annualKwh / monthly.length : 0,
+    avgMonthlySavingsPkr: monthly.length > 0 ? annualSavingsPkr / monthly.length : 0,
     monthly,
-    allocation,
-    quote,
-    radar: computeRadar(climate, avgHeatFactor, usableFactor, site.settings.solarDensity, climate.current),
+    allocation: zoneAllocation(derivedLayout.totals, grossArea),
+    arrayPlan: buildArrayPlan(
+      polygonCentroid(site.polygon).lat,
+      panelWatts,
+      derivedLayout.plateTotals,
+      site.settings.solarDensity,
+      recommendedKw,
+    ),
     centroid: polygonCentroid(site.polygon),
     bbox: polygonBbox(site.polygon),
   };

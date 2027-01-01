@@ -1,13 +1,13 @@
-/** Core domain types for SolarSense. */
+/** Core domain types for SolarSense — roof screening and solar plate planning. */
 
-export type QuoteRisk = 'GREEN' | 'AMBER' | 'RED';
 export type SolarDensity = 'Low' | 'Medium' | 'High';
 export type ViewMode = 'map' | 'analytics';
 export type BasemapLayer = 'satellite' | 'street';
-export type ZoneKind = 'optimal' | 'setback' | 'buffer';
+/** Zone A = primary plates, Zone B = secondary / angled plates, Zone C = setback & service. */
+export type ZoneKind = 'primary' | 'secondary' | 'setback';
 export type ClimateSource = 'open-meteo' | 'nasa-power' | 'regional-average';
-export type RiskFilter = 'all' | 'green' | 'amber' | 'red';
 export type SortMode = 'name' | 'area' | 'kw';
+export type SiteFilter = 'all' | 'large' | 'small';
 
 export interface LatLng {
   lat: number;
@@ -15,18 +15,14 @@ export interface LatLng {
 }
 
 export interface SiteSettings {
-  /** 0.40 – 0.85 share of gross roof area that can actually hold panels. */
+  /** 0.40 – 0.85 share of gross roof area that can actually hold plates. */
   usableRoofFactor: number;
-  /** PKR per kWh, used for bill-offset and payback maths. */
+  /** PKR per kWh, used to value generation. */
   electricityTariffPkr: number;
-  /** PKR per watt installed, used for payback maths. */
-  systemCostPerWattPkr: number;
-  /** kW the vendor is claiming to install. */
-  vendorQuotedKw: number;
-  /** kWh per month the vendor promised in their proposal. */
-  vendorPromisedMonthlyKwh: number;
-  /** Feeder-level solar saturation proxy. */
+  /** Feeder-level solar saturation proxy — screening only. */
   solarDensity: SolarDensity;
+  /** Nameplate wattage of one module, used for the plate count. */
+  panelWatts: number;
 }
 
 export interface Site {
@@ -75,6 +71,8 @@ export interface ClimateDataset {
   fetchedAt: string;
 }
 
+export type SeasonBand = 'winter' | 'summer' | 'monsoon';
+
 export interface MonthlyGeneration {
   monthIndex: number;
   label: string;
@@ -90,38 +88,35 @@ export interface MonthlyGeneration {
   season: SeasonBand;
 }
 
-export type SeasonBand = 'winter' | 'summer' | 'monsoon';
-
-export interface QuoteVerification {
-  status: QuoteRisk;
-  physicsAvgMonthlyKwh: number;
-  vendorPromisedMonthlyKwh: number;
-  overstatementPct: number;
-  capacityRatio: number;
-  vendorQuotedKw: number;
-  recommendedKw: number;
-  headline: string;
-  reasons: string[];
-}
-
-export interface RadarScore {
-  metric: string;
-  score: number;
-}
-
 export interface ZoneAllocation {
-  optimalPct: number;
+  primaryPct: number;
+  secondaryPct: number;
   setbackPct: number;
-  bufferPct: number;
-  optimalM2: number;
+  primaryM2: number;
+  secondaryM2: number;
   setbackM2: number;
-  bufferM2: number;
+}
+
+/** Deterministic mounting guidance derived from latitude, plate geometry and heat load. */
+export interface ArrayPlan {
+  tiltDeg: number;
+  azimuthDeg: number;
+  rowPitchM: number;
+  plateWatts: number;
+  plateW: number;
+  plateH: number;
+  primaryPlates: number;
+  secondaryPlates: number;
+  systemType: string;
+  systemNote: string;
+  clearanceNote: string;
 }
 
 export interface SolarAnalysis {
   polygonAreaM2: number;
   usableAreaM2: number;
   recommendedKw: number;
+  plateCount: number;
   performanceRatio: number;
   avgCellTempC: number;
   heatDeratingFactor: number;
@@ -130,12 +125,9 @@ export interface SolarAnalysis {
   annualSavingsPkr: number;
   avgMonthlyKwh: number;
   avgMonthlySavingsPkr: number;
-  estPaybackYears: number;
-  billOffsetPct: number;
   monthly: MonthlyGeneration[];
   allocation: ZoneAllocation;
-  quote: QuoteVerification;
-  radar: RadarScore[];
+  arrayPlan: ArrayPlan;
   centroid: { lat: number; lng: number };
   bbox: [number, number, number, number];
 }
@@ -148,20 +140,30 @@ export interface GridCell {
   center: { lat: number; lng: number };
 }
 
-export interface SpatialGrid {
-  cells: GridCell[];
-  totals: Record<ZoneKind, number>;
+/** A single module footprint placed inside the roof polygon. */
+export interface SolarPlate {
+  id: string;
+  zone: Extract<ZoneKind, 'primary' | 'secondary'>;
+  ring: Array<[number, number]>;
+  center: { lat: number; lng: number };
 }
 
-export interface AiAuditSection {
+export interface RoofLayout {
+  cells: GridCell[];
+  totals: Record<ZoneKind, number>;
+  plates: SolarPlate[];
+  plateTotals: { primary: number; secondary: number };
+}
+
+export interface AiPlanSection {
   title: string;
   body: string;
 }
 
-export interface AiAuditResult {
+export interface AiPlanResult {
   generatedBy: 'groq' | 'fallback';
   model: string;
-  sections: AiAuditSection[];
+  sections: AiPlanSection[];
   generatedAt: string;
   note?: string;
 }

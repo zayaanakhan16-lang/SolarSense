@@ -8,47 +8,27 @@ import {
   LineChart,
   Pie,
   PieChart,
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
-  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import type { TooltipProps } from 'recharts';
 import {
-  AlertTriangle,
-  BadgeCheck,
+  ArrowRight,
   BatteryCharging,
-  CalendarClock,
-  CloudSun,
+  Cloud,
   Droplets,
-  Gauge,
-  Leaf,
   Loader2,
+  PanelsTopLeft,
   Sparkles,
   Sun,
-  Thermometer,
-  TrendingDown,
+  Wallpaper,
   Wind,
-  Zap,
 } from 'lucide-react';
-import type {
-  AiAuditResult,
-  ClimateDataset,
-  DateRange,
-  MonthlyGeneration,
-  SeasonBand,
-  Site,
-  SolarAnalysis,
-} from '../types/solar';
-import { QUOTE_STATUS_META, ZONE_META } from '../engine/solarPhysics';
-import { aqiBand, soilingLossPct } from '../services/climateApi';
-import { formatArea, formatKwh, formatKw, formatNumber, formatPct, formatPkr } from '../utils/format';
+import type { AiPlanResult, ClimateDataset, DateRange, Site, SolarAnalysis, ZoneKind } from '../types/solar';
+import { ZONE_META } from '../engine/solarPhysics';
+import { dustBand } from '../services/climateApi';
+import { formatArea, formatKwh, formatKw, formatNumber, formatPkr } from '../utils/format';
 
 interface AnalyticsViewProps {
   site: Site | null;
@@ -56,171 +36,501 @@ interface AnalyticsViewProps {
   climate: ClimateDataset | null;
   climateLoading: boolean;
   range: DateRange;
-  aiAudit: AiAuditResult | null;
+  aiPlan: AiPlanResult | null;
   aiLoading: boolean;
   onGenerateAi: () => void;
 }
 
-const GRID = '#22302A';
-const AXIS_TICK = { fill: '#7C8F85', fontSize: 10 } as const;
+const ZONE_ORDER: ZoneKind[] = ['primary', 'secondary', 'setback'];
+const SEASON_META = {
+  winter: { label: 'Cool / Winter', hex: '#7C8C84' },
+  summer: { label: 'Peak Sun & Heat', hex: '#D4B46A' },
+  monsoon: { label: 'Monsoon / Cloud', hex: '#5FB39B' },
+} as const;
 
-const SEASON_META: Record<SeasonBand, { label: string; hex: string; note: string }> = {
-  winter: { label: 'Winter Baseline', hex: '#2DD4BF', note: 'Cool cell temps, low sun angle' },
-  summer: { label: 'Summer Peak & Heat Derating', hex: '#D4B46A', note: 'Highest irradiance, 40–45 °C losses' },
-  monsoon: { label: 'Monsoon Cloud Dip', hex: '#FB923C', note: 'Cloud cover / humidity variability' },
-};
+const TOOLTIP_STYLE = {
+  background: '#15201B',
+  border: '1px solid #26362E',
+  borderRadius: 10,
+  fontSize: 11.5,
+  color: '#F0F4F1',
+  padding: '8px 10px',
+} as const;
 
 function Panel({
   title,
   subtitle,
-  icon: Icon,
   children,
-  action,
   className = '',
 }: {
   title?: string;
   subtitle?: string;
-  icon?: typeof Sun;
   children: React.ReactNode;
-  action?: React.ReactNode;
   className?: string;
 }) {
   return (
-    <section className={`card flex flex-col ${className}`}>
-      {(title || action) && (
-        <div className="flex items-start justify-between gap-3 px-5 pb-1 pt-4">
-          <div>
-            {title && (
-              <h3 className="flex items-center gap-2 text-[12.5px] font-semibold text-ink">
-                {Icon && <Icon size={13} className="text-solar" strokeWidth={1.9} />}
-                {title}
-              </h3>
-            )}
-            {subtitle && <p className="mt-0.5 text-[10.5px] text-ink-faint">{subtitle}</p>}
-          </div>
-          {action}
-        </div>
+    <section className={`rounded-2xl border border-hairline bg-surface p-6 ${className}`}>
+      {title && (
+        <header className="mb-5">
+          <h3 className="text-[13.5px] font-semibold text-ink">{title}</h3>
+          {subtitle && <p className="mt-1 text-[11.5px] text-ink-muted">{subtitle}</p>}
+        </header>
       )}
-      <div className="flex-1 px-4 pb-4 pt-2">{children}</div>
+      {children}
     </section>
   );
 }
 
-function IrradianceTooltip({ active, payload }: TooltipProps<number, string>) {
-  if (!active || !payload || payload.length === 0) return null;
-  const datum = payload[0]?.payload as MonthlyGeneration | undefined;
-  if (!datum) return null;
+function EnvironmentStrip({ climate, loading }: { climate: ClimateDataset; loading: boolean }) {
+  const dust = dustBand(climate.current.europeanAqi);
+  const items = [
+    {
+      icon: Sun,
+      label: 'Temperature',
+      value: `${climate.current.temperatureC.toFixed(1)} °C`,
+      detail: climate.current.skyLabel,
+    },
+    {
+      icon: Droplets,
+      label: 'Humidity',
+      value: `${climate.current.humidityPct.toFixed(0)}%`,
+      detail: `cloud ${climate.current.cloudCoverPct.toFixed(0)}%`,
+    },
+    {
+      icon: Wind,
+      label: 'Wind',
+      value: `${climate.current.windKph.toFixed(1)} km/h`,
+      detail: 'roof-level proxy',
+    },
+    {
+      icon: Cloud,
+      label: 'Air & dust',
+      value: dust.label,
+      detail: `PM2.5 ${climate.current.pm25.toFixed(0)} µg/m³ · EAQI ${climate.current.europeanAqi.toFixed(0)}`,
+    },
+  ];
+
   return (
-    <div className="rounded-xl border border-hairline bg-surface/98 px-3 py-2 shadow-float backdrop-blur-md">
-      <p className="text-[11px] font-medium text-ink">{datum.label} 2025 baseline</p>
-      <div className="mt-1.5 space-y-1">
-        <div className="flex items-center justify-between gap-4">
-          <span className="flex items-center gap-1.5 text-[10px] text-ink-muted">
-            <span className="h-1.5 w-1.5 rounded-full bg-solar" /> Irradiance
-          </span>
-          <span className="font-mono text-[10.5px] text-solar">{datum.irradiationKwhM2.toFixed(1)} kWh/m²</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="flex items-center gap-1.5 text-[10px] text-ink-muted">
-            <span className="h-1.5 w-1.5 rounded-full bg-ink" /> Est. generation
-          </span>
-          <span className="font-mono text-[10.5px] text-ink">{formatNumber(datum.kwh)} kWh</span>
-        </div>
-        <div className="flex items-center justify-between gap-4 border-t border-hairline pt-1">
-          <span className="text-[10px] text-ink-faint">Peak sun hours</span>
-          <span className="font-mono text-[10px] text-ink-muted">{datum.peakSunHours.toFixed(2)} h/day</span>
-        </div>
+    <section className="rounded-2xl border border-hairline bg-surface">
+      <div className="grid grid-cols-2 divide-hairline md:grid-cols-4 md:divide-x">
+        {items.map(({ icon: Icon, label, value, detail }) => (
+          <div key={label} className="flex items-start gap-3 px-6 py-5">
+            <Icon size={15} className="mt-0.5 shrink-0 text-solar" strokeWidth={1.6} />
+            <div className="min-w-0">
+              <p className="text-[10.5px] uppercase tracking-[0.12em] text-ink-faint">{label}</p>
+              <p className="mt-1 font-mono text-[15px] text-ink">{value}</p>
+              <p className="mt-0.5 truncate text-[11px] text-ink-muted">{detail}</p>
+            </div>
+          </div>
+        ))}
       </div>
-    </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-6 py-2.5">
+        <p className="text-[11px] text-ink-faint">
+          Satellite estimates; verify on-site.
+          {loading && <span className="ml-2 text-ink-muted">refreshing…</span>}
+        </p>
+        <p className="text-[11px] text-ink-faint">
+          Source {climate.source} · {climate.months.length} month climate window
+        </p>
+      </div>
+    </section>
   );
 }
 
-function TemperatureTooltip({ active, payload }: TooltipProps<number, string>) {
-  if (!active || !payload || payload.length === 0) return null;
-  const datum = payload[0]?.payload as MonthlyGeneration | undefined;
-  if (!datum) return null;
-  return (
-    <div className="rounded-xl border border-hairline bg-surface/98 px-3 py-2 shadow-float backdrop-blur-md">
-      <p className="text-[11px] font-medium text-ink">{datum.label}</p>
-      <div className="mt-1 space-y-1">
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-[10px] text-ink-muted">Max air temp</span>
-          <span className="font-mono text-[10.5px] text-solar">{datum.tMaxC.toFixed(1)} °C</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-[10px] text-ink-muted">Min air temp</span>
-          <span className="font-mono text-[10.5px] text-ink">{datum.tMinC.toFixed(1)} °C</span>
-        </div>
-        <div className="flex items-center justify-between gap-4 border-t border-hairline pt-1">
-          <span className="text-[10px] text-ink-faint">Est. cell temp</span>
-          <span className="font-mono text-[10px] text-status-red">{datum.cellTempC.toFixed(1)} °C</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-[10px] text-ink-faint">Thermal derating</span>
-          <span className="font-mono text-[10px] text-status-amber">
-            {formatPct((1 - datum.heatDeratingFactor) * 100)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function KpiTile({
+function KpiCard({
   label,
   value,
-  hint,
+  detail,
   icon: Icon,
-  tone = 'default',
 }: {
   label: string;
   value: string;
-  hint: string;
+  detail: string;
   icon: typeof Sun;
-  tone?: 'default' | 'gold';
 }) {
   return (
-    <div className="card group card-pad transition-colors duration-200 hover:border-hairline-bright">
-      <div className="flex items-center justify-between">
-        <span className="label-caps">{label}</span>
-        <Icon
-          size={13}
-          className={tone === 'gold' ? 'text-solar' : 'text-ink-faint'}
-          strokeWidth={1.8}
-        />
+    <section className="rounded-2xl border border-hairline bg-surface px-6 py-5">
+      <div className="flex items-start justify-between">
+        <p className="text-[10.5px] uppercase tracking-[0.12em] text-ink-faint">{label}</p>
+        <Icon size={14} className="text-ink-faint" strokeWidth={1.6} />
       </div>
-      <p
-        className={`mt-2 font-mono text-[21px] font-medium leading-none tracking-tight ${
-          tone === 'gold' ? 'text-solar' : 'text-ink'
-        }`}
-      >
-        {value}
-      </p>
-      <p className="mt-1.5 text-[10px] leading-snug text-ink-faint">{hint}</p>
-    </div>
+      <p className="mt-3 font-mono text-[24px] leading-none text-ink">{value}</p>
+      <p className="mt-2 text-[11.5px] text-ink-muted">{detail}</p>
+    </section>
   );
 }
 
-function AiSectionBody({ body }: { body: string }) {
-  if (!body.includes(' • ')) {
-    return <p className="text-[11.5px] leading-relaxed text-ink-muted">{body}</p>;
-  }
-  const parts = body
-    .split(' • ')
-    .map((part) => part.trim())
-    .filter(Boolean);
+function GenerationChart({ analysis }: { analysis: SolarAnalysis }) {
   return (
-    <div className="space-y-1.5">
-      <p className="text-[11.5px] leading-relaxed text-ink-muted">{parts[0]}</p>
-      <ul className="space-y-1.5">
-        {parts.slice(1).map((part, index) => (
-          <li key={index} className="flex gap-2 text-[11.5px] leading-relaxed text-ink-muted">
-            <span className="mt-[6px] h-1 w-1 shrink-0 rounded-full bg-solar/70" />
-            <span>{part}</span>
-          </li>
+    <Panel title="Monthly solar generation & irradiance" subtitle="Jan–Dec plate output after thermal derating">
+      <div className="h-[248px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={analysis.monthly} margin={{ top: 8, right: 4, bottom: 0, left: -14 }}>
+            <CartesianGrid stroke="#1F2D26" vertical={false} />
+            <XAxis
+              dataKey="label"
+              tick={{ fill: '#8FA197', fontSize: 10.5 }}
+              axisLine={{ stroke: '#26362E' }}
+              tickLine={false}
+            />
+            <YAxis
+              yAxisId="kwh"
+              allowDecimals={false}
+              tick={{ fill: '#8FA197', fontSize: 10.5 }}
+              axisLine={false}
+              tickLine={false}
+            />
+            <YAxis
+              yAxisId="irr"
+              orientation="right"
+              allowDecimals={false}
+              tick={{ fill: '#5F7269', fontSize: 10.5 }}
+              axisLine={false}
+              tickLine={false}
+            />
+            <Tooltip
+              contentStyle={TOOLTIP_STYLE}
+              cursor={{ fill: 'rgba(212,180,106,0.08)' }}
+              formatter={(value: number | string, name: string) =>
+                name === 'Generation' ? [`${formatNumber(Number(value), 0)} kWh`, 'Generation'] : [`${value} kWh/m²`, 'Irradiance']
+              }
+            />
+            <Bar yAxisId="kwh" dataKey="kwh" name="Generation" fill="#D4B46A" radius={[3, 3, 0, 0]} maxBarSize={26} />
+            <Line
+              yAxisId="irr"
+              type="monotone"
+              dataKey="irradiationKwhM2"
+              name="Irradiance"
+              stroke="#7C8C84"
+              strokeWidth={1.4}
+              dot={false}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-3 flex items-center gap-5 text-[11px] text-ink-muted">
+        <span className="flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-sm bg-solar" /> Generation kWh
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="h-[2px] w-4 rounded bg-[#7C8C84]" /> Irradiance kWh/m²
+        </span>
+      </div>
+    </Panel>
+  );
+}
+
+function TemperatureChart({ analysis }: { analysis: SolarAnalysis }) {
+  const axisMax = Math.max(30, Math.ceil(Math.max(...analysis.monthly.map((m) => m.tMaxC)) / 10) * 10);
+  return (
+    <Panel title="Temperature range (°C)" subtitle="Summer heat lowers plate efficiency even at peak sun">
+      <div className="h-[248px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={analysis.monthly} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+            <CartesianGrid stroke="#1F2D26" vertical={false} />
+            <XAxis
+              dataKey="label"
+              tick={{ fill: '#8FA197', fontSize: 10.5 }}
+              axisLine={{ stroke: '#26362E' }}
+              tickLine={false}
+            />
+            <YAxis allowDecimals={false} domain={[0, axisMax]} tickCount={5}
+              tick={{ fill: '#8FA197', fontSize: 10.5 }}
+              axisLine={false}
+              tickLine={false}
+            />
+            <Tooltip
+              contentStyle={TOOLTIP_STYLE}
+              formatter={(value: number | string, name: string) => [`${value} °C`, name]}
+            />
+            <Line
+              type="monotone"
+              dataKey="tMaxC"
+              name="Max"
+              stroke="#D4B46A"
+              strokeWidth={1.8}
+              dot={false}
+              activeDot={{ r: 3, fill: '#D4B46A' }}
+            />
+            <Line
+              type="monotone"
+              dataKey="tMinC"
+              name="Min"
+              stroke="#8FA197"
+              strokeWidth={1.3}
+              strokeDasharray="4 4"
+              dot={false}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-3 flex items-center gap-5 text-[11px] text-ink-muted">
+        <span className="flex items-center gap-1.5">
+          <span className="h-[2px] w-4 rounded bg-solar" /> Daily max
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="h-[2px] w-4 rounded bg-[#8FA197]" /> Daily min
+        </span>
+        <span className="ml-auto font-mono text-ink-faint">
+          avg heat derating {analysis.heatDeratingPct.toFixed(1)}%
+        </span>
+      </div>
+    </Panel>
+  );
+}
+
+function ZoneDonut({ analysis }: { analysis: SolarAnalysis }) {
+  const data = ZONE_ORDER.map((zone) => {
+    const pct =
+      zone === 'primary'
+        ? analysis.allocation.primaryPct
+        : zone === 'secondary'
+          ? analysis.allocation.secondaryPct
+          : analysis.allocation.setbackPct;
+    const area =
+      zone === 'primary'
+        ? analysis.allocation.primaryM2
+        : zone === 'secondary'
+          ? analysis.allocation.secondaryM2
+          : analysis.allocation.setbackM2;
+    return { zone, name: ZONE_META[zone].legend, value: Number(pct.toFixed(1)), area };
+  });
+
+  return (
+    <Panel title="Zone allocation" subtitle="How the roof divides between plates and service space">
+      <div className="flex flex-col items-center">
+        <div className="relative h-[188px] w-[188px] shrink-0">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie
+                data={data}
+                dataKey="value"
+                nameKey="name"
+                innerRadius={58}
+                outerRadius={88}
+                paddingAngle={2}
+                stroke="#15201B"
+                strokeWidth={2}
+              >
+                {data.map((entry) => (
+                  <Cell key={entry.zone} fill={ZONE_META[entry.zone].hex} />
+                ))}
+              </Pie>
+              <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: number, name: string) => [`${value}%`, name]} />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+            <span className="font-mono text-[17px] text-ink">{formatNumber(analysis.polygonAreaM2, 0)}</span>
+            <span className="text-[10px] uppercase tracking-[0.12em] text-ink-faint">m² roof</span>
+          </div>
+        </div>
+
+        <div className="mt-6 w-full space-y-3">
+          {data.map((entry) => (
+            <div key={entry.zone} className="flex items-center justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
+                  style={{ backgroundColor: ZONE_META[entry.zone].hex }}
+                />
+                <span className="truncate text-[12px] text-ink-muted">{entry.name}</span>
+              </span>
+              <span className="shrink-0 font-mono text-[12px] text-ink">
+                {entry.value.toFixed(1)}%
+                <span className="ml-2 text-[11px] text-ink-faint">{formatArea(entry.area)}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function PlanCard({ analysis, density }: { analysis: SolarAnalysis; density: string }) {
+  const plan = analysis.arrayPlan;
+  return (
+    <Panel
+      title="Solar plate & array plan"
+      subtitle={`${formatNumber(analysis.plateCount, 0)} plates · ${plan.plateWatts} W each · ${density} neighborhood density`}
+    >
+      <div className="space-y-5">
+        <div className="flex items-start gap-3">
+          <PanelsTopLeft size={15} className="mt-0.5 shrink-0 text-solar" strokeWidth={1.6} />
+          <div>
+            <p className="text-[12.5px] font-medium text-ink">Plate layout &amp; row spacing</p>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-muted">
+              {plan.primaryPlates} plates in Zone A and {plan.secondaryPlates} in Zone B, facing{' '}
+              {plan.azimuthDeg}° at a {plan.tiltDeg}° tilt. Keep rows {plan.rowPitchM.toFixed(2)} m apart centre to
+              centre so the {plan.plateH} m plates behind each row stay clear of winter noon shadows.
+            </p>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-muted">{plan.clearanceNote}</p>
+          </div>
+        </div>
+
+        <div className="h-px bg-hairline" />
+
+        <div className="flex items-start gap-3">
+          <BatteryCharging size={15} className="mt-0.5 shrink-0 text-solar" strokeWidth={1.6} />
+          <div>
+            <p className="text-[12.5px] font-medium text-ink">System &amp; inverter setup</p>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-muted">
+              <span className="text-ink">{plan.systemType}.</span> {plan.systemNote} Hold the DC array at{' '}
+              {formatKw(analysis.recommendedKw)} against an AC inverter near {(analysis.recommendedKw * 0.85).toFixed(1)}{' '}
+              kW so the DC/AC ratio stays close to 1.15.
+            </p>
+          </div>
+        </div>
+
+        <div className="h-px bg-hairline" />
+
+        <p className="flex items-start gap-2 text-[11.5px] leading-relaxed text-ink-faint">
+          <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-ink-faint" />
+          Satellite data screens roof geometry, irradiance and air quality only. It cannot inspect internal wiring,
+          underground cables, meters or transformer ratings — a certified on-site electrical inspection is required
+          before installation.
+        </p>
+      </div>
+    </Panel>
+  );
+}
+
+function SolarCalendar({ analysis }: { analysis: SolarAnalysis }) {
+  const totals = useMemo(
+    () => ({
+      winter: analysis.monthly.filter((m) => m.season === 'winter').reduce((s, m) => s + m.kwh, 0),
+      summer: analysis.monthly.filter((m) => m.season === 'summer').reduce((s, m) => s + m.kwh, 0),
+      monsoon: analysis.monthly.filter((m) => m.season === 'monsoon').reduce((s, m) => s + m.kwh, 0),
+    }),
+    [analysis.monthly],
+  );
+
+  return (
+    <Panel title="12-month solar calendar" subtitle="Where the year's generation sits, and when maintenance matters">
+      <div className="grid grid-cols-12 gap-1.5">
+        {analysis.monthly.map((month) => {
+          const meta = SEASON_META[month.season];
+          return (
+            <div key={month.monthIndex} className="min-w-0">
+              <div
+                className="rounded-t-md"
+                style={{
+                  backgroundColor: meta.hex,
+                  height: `${Math.max(16, Math.round((month.kwh / Math.max(...analysis.monthly.map((m) => m.kwh))) * 62))}px`,
+                  opacity: 0.85,
+                }}
+              />
+              <p className="mt-1.5 truncate text-center text-[10px] text-ink-muted">{month.label}</p>
+              <p className="truncate text-center font-mono text-[10px] text-ink-faint">
+                {(month.kwh / 1000).toFixed(1)}k
+              </p>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-5 border-t border-hairline pt-4 text-[11px] text-ink-muted">
+        {(Object.keys(SEASON_META) as Array<keyof typeof SEASON_META>).map((season) => (
+          <span key={season} className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-[3px]" style={{ backgroundColor: SEASON_META[season].hex }} />
+            {SEASON_META[season].label}
+            <span className="font-mono text-ink-faint">{formatNumber(totals[season] / 1000, 1)}k kWh</span>
+          </span>
         ))}
-      </ul>
-    </div>
+      </div>
+    </Panel>
+  );
+}
+
+function PlanningTips({ analysis, climate }: { analysis: SolarAnalysis; climate: ClimateDataset }) {
+  const tips = [
+    {
+      icon: Wallpaper,
+      title: `Space rows ${analysis.arrayPlan.rowPitchM.toFixed(2)} m apart`,
+      body: `At a ${analysis.arrayPlan.tiltDeg}° tilt that pitch keeps the row in front from shading the row behind during the low winter sun.`,
+    },
+    {
+      icon: Cloud,
+      title: `Clean plates on a ${climate.current.pm25 > 60 ? 'fortnightly' : climate.current.pm25 > 30 ? 'monthly' : 'six-weekly'} cycle`,
+      body: `PM2.5 is around ${climate.current.pm25.toFixed(0)} µg/m³ here, so dust builds between rains and quietly cuts output before it is visible.`,
+    },
+    {
+      icon: Wallpaper,
+      title: 'Keep 1 m clear at parapets and tanks',
+      body: `That clearance covers wind uplift, cable trays and safe access to the ${formatNumber(analysis.plateCount, 0)} plates for cleaning and servicing.`,
+    },
+  ];
+
+  return (
+    <Panel title="Solar planning tips" subtitle="Three things that protect the modelled yield">
+      <div className="space-y-4">
+        {tips.map(({ icon: Icon, title, body }) => (
+          <div key={title} className="flex items-start gap-3">
+            <Icon size={14} className="mt-0.5 shrink-0 text-solar" strokeWidth={1.6} />
+            <div>
+              <p className="text-[12.5px] font-medium text-ink">{title}</p>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">{body}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+function AiPlanCard({
+  aiPlan,
+  loading,
+  onGenerate,
+}: {
+  aiPlan: AiPlanResult | null;
+  loading: boolean;
+  onGenerate: () => void;
+}) {
+  return (
+    <Panel
+      title="Groq AI solar plan"
+      subtitle="Explains the computed plan only — it never invents kW, kWh, plate counts or PKR"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-[420px] text-[11.5px] leading-relaxed text-ink-muted">
+          {aiPlan
+            ? `Prepared ${new Date(aiPlan.generatedAt).toLocaleString('en-GB', {
+                day: '2-digit',
+                month: 'short',
+                hour: '2-digit',
+                minute: '2-digit',
+              })} · ${aiPlan.generatedBy === 'groq' ? aiPlan.model : 'deterministic plan'}`
+            : 'Generate a written plan summary for this roof, or read the deterministic notes instantly.'}
+        </p>
+        <button
+          type="button"
+          onClick={onGenerate}
+          disabled={loading}
+          className="flex items-center gap-2 rounded-xl border border-solar/40 bg-solar/15 px-4 py-2 text-[12px] font-medium text-solar transition-colors duration-200 hover:border-solar/70 hover:bg-solar/25 disabled:opacity-50"
+        >
+          {loading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} strokeWidth={1.9} />}
+          {aiPlan ? 'Regenerate solar plan' : 'Generate solar plan'}
+        </button>
+      </div>
+
+      {aiPlan && (
+        <div className="mt-6 space-y-5">
+          {aiPlan.sections.map((section) => (
+            <div key={section.title} className="border-t border-hairline pt-5 first:border-0 first:pt-0">
+              <p className="text-[12.5px] font-medium text-ink">{section.title}</p>
+              <p className="mt-1.5 whitespace-pre-line text-[12px] leading-relaxed text-ink-muted">{section.body}</p>
+            </div>
+          ))}
+          {aiPlan.note && (
+            <p className="flex items-start gap-2 border-t border-hairline pt-4 text-[11px] text-ink-faint">
+              <ArrowRight size={12} className="mt-[3px] shrink-0" strokeWidth={2} />
+              {aiPlan.note}
+            </p>
+          )}
+        </div>
+      )}
+    </Panel>
   );
 }
 
@@ -230,658 +540,92 @@ export function AnalyticsView({
   climate,
   climateLoading,
   range,
-  aiAudit,
+  aiPlan,
   aiLoading,
   onGenerateAi,
 }: AnalyticsViewProps) {
-  const monthly = analysis?.monthly ?? [];
-
-  const seasonTotals = useMemo(() => {
-    const map: Record<SeasonBand, number> = { winter: 0, summer: 0, monsoon: 0 };
-    monthly.forEach((month) => {
-      map[month.season] += month.kwh;
-    });
-    return map;
-  }, [monthly]);
-
-  const maxKwh = useMemo(() => Math.max(1, ...monthly.map((m) => m.kwh)), [monthly]);
-
   if (!site || !analysis || !climate) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <div className="card max-w-md p-8 text-center">
-          <Sun size={26} className="mx-auto text-solar" strokeWidth={1.6} />
-          <h2 className="mt-3 text-[14px] font-semibold text-ink">No roof polygon selected</h2>
-          <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-muted">
-            Draw a roof boundary on the Map view, or pick an existing site from the Site List to run a full
-            solar audit.
+      <div className="flex h-full items-center justify-center bg-forest px-6">
+        <div className="max-w-[420px] rounded-2xl border border-dashed border-hairline px-8 py-12 text-center">
+          <Sun size={20} className="mx-auto text-solar" strokeWidth={1.6} />
+          <p className="mt-4 text-[13px] text-ink">No roof selected</p>
+          <p className="mt-1.5 text-[12px] leading-relaxed text-ink-muted">
+            Draw a roof polygon on the map or pick a roof from the site list to see the solar plan.
           </p>
         </div>
       </div>
     );
   }
 
-  const statusMeta = QUOTE_STATUS_META[analysis.quote.status];
-  const air = aqiBand(climate.current.europeanAqi);
-  const soiling = soilingLossPct(climate.current.pm25);
-  const sourceLabel =
-    climate.source === 'open-meteo'
-      ? 'Open-Meteo live archive'
-      : climate.source === 'nasa-power'
-        ? 'NASA POWER fallback'
-        : 'Regional climate baseline';
-
-  const allocationData = [
-    { name: 'Optimal PV Array', value: Number(analysis.allocation.optimalPct.toFixed(1)), hex: ZONE_META.optimal.hex },
-    {
-      name: 'Access & Cooling Setbacks',
-      value: Number(analysis.allocation.setbackPct.toFixed(1)),
-      hex: ZONE_META.setback.hex,
-    },
-    {
-      name: 'Tank / Obstacle Buffer',
-      value: Number(analysis.allocation.bufferPct.toFixed(1)),
-      hex: ZONE_META.buffer.hex,
-    },
-  ];
-
-  const weakest = [...monthly].sort((a, b) => a.kwh - b.kwh)[0];
-  const strongest = [...monthly].sort((a, b) => b.kwh - a.kwh)[0];
-
   return (
-    <div className="h-full overflow-y-auto px-5 pb-8 pt-4">
-      <div className="mx-auto max-w-[1320px] space-y-4">
-        {/* Weather / solar / soiling strip */}
-        <section className="card overflow-hidden">
-          <div className="flex flex-wrap items-stretch divide-hairline md:divide-x">
-            <div className="flex min-w-[190px] flex-1 items-center gap-3 px-5 py-3.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-solar/30 bg-solar/10">
-                <Thermometer size={17} className="text-solar" strokeWidth={1.7} />
-              </div>
-              <div>
-                <p className="font-mono text-[20px] leading-none text-ink">{climate.current.temperatureC.toFixed(1)}°C</p>
-                <p className="mt-1 flex items-center gap-1.5 text-[10.5px] text-ink-muted">
-                  <CloudSun size={10} strokeWidth={2} /> {climate.current.skyLabel}
-                </p>
-              </div>
-            </div>
+    <div className="h-full overflow-y-auto bg-forest">
+      <div className="mx-auto max-w-[1160px] space-y-6 px-6 py-6">
+        <EnvironmentStrip climate={climate} loading={climateLoading} />
 
-            <div className="flex min-w-[150px] flex-1 flex-col justify-center px-5 py-3.5">
-              <p className="label-caps flex items-center gap-1.5">
-                <Droplets size={10} strokeWidth={2} /> Humidity
-              </p>
-              <p className="mt-1 font-mono text-[15px] text-ink">{climate.current.humidityPct.toFixed(0)}%</p>
-              <p className="text-[10px] text-ink-faint">cloud {climate.current.cloudCoverPct.toFixed(0)}%</p>
-            </div>
-
-            <div className="flex min-w-[150px] flex-1 flex-col justify-center px-5 py-3.5">
-              <p className="label-caps flex items-center gap-1.5">
-                <Wind size={10} strokeWidth={2} /> Wind
-              </p>
-              <p className="mt-1 font-mono text-[15px] text-ink">{climate.current.windKph.toFixed(1)} km/h</p>
-              <p className="text-[10px] text-ink-faint">roof-level ventilation proxy</p>
-            </div>
-
-            <div className="flex min-w-[230px] flex-[1.4] flex-col justify-center px-5 py-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="label-caps flex items-center gap-1.5">
-                  <Leaf size={10} strokeWidth={2} /> AQI / PM2.5 dust soiling
-                </p>
-                <span
-                  className="rounded-full px-1.5 py-[1px] text-[9px] font-semibold tracking-[0.06em]"
-                  style={{ backgroundColor: `${air.hex}1F`, color: air.hex, border: `1px solid ${air.hex}55` }}
-                >
-                  {air.label.toUpperCase()}
-                </span>
-              </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <p className="font-mono text-[15px] text-ink">{climate.current.europeanAqi.toFixed(0)} EAQI</p>
-                <span className="text-[10px] text-ink-faint">·</span>
-                <p className="font-mono text-[12px] text-ink-muted">{climate.current.pm25.toFixed(1)} µg/m³</p>
-                <span className="ml-auto font-mono text-[10.5px] text-status-amber">~{soiling.toFixed(1)}% soiling</span>
-              </div>
-              <p className="mt-1 flex items-center gap-1 text-[9.5px] italic text-ink-faint">
-                <AlertTriangle size={9} strokeWidth={2} /> Satellite estimates; verify on-site
-              </p>
-            </div>
-
-            <div className="flex min-w-[200px] flex-col justify-center px-5 py-3.5">
-              <p className="label-caps">{climateLoading ? 'Fetching' : 'Data source'}</p>
-              <p className="mt-1 flex items-center gap-1.5 text-[11px] text-ink">
-                {climateLoading ? <Loader2 size={11} className="animate-spin text-solar" /> : <BadgeCheck size={11} className="text-status-green" />}
-                {climateLoading ? 'Live pull in flight…' : sourceLabel}
-              </p>
-              <p className="mt-0.5 font-mono text-[9.5px] text-ink-faint">
-                {range.start} → {range.end}
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Impact banner */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="card relative overflow-hidden p-5">
-            <div className="pointer-events-none absolute -right-10 -top-12 h-40 w-40 rounded-full bg-solar/10 blur-2xl" />
-            <div className="relative flex items-start justify-between">
-              <div>
-                <p className="label-caps">Est. annual bill offset</p>
-                <p className="mt-2 font-mono text-[38px] font-medium leading-none tracking-tight text-solar">
-                  {formatPct(analysis.billOffsetPct, 0)}
-                </p>
-                <p className="mt-2 max-w-[290px] text-[10.5px] leading-snug text-ink-faint">
-                  Against an assumed {formatNumber(analysis.polygonAreaM2 * 240)} kWh/yr site load at{' '}
-                  {site.settings.electricityTariffPkr} PKR/kWh. Solar covers{' '}
-                  {formatKwh(analysis.annualKwh)} of annual consumption.
-                </p>
-              </div>
-              <TrendingDown size={16} className="text-solar/70" strokeWidth={1.7} />
-            </div>
-            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-forest-deep">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-solar/50 to-solar transition-[width] duration-700"
-                style={{ width: `${Math.min(100, analysis.billOffsetPct)}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="card relative overflow-hidden p-5">
-            <div className="pointer-events-none absolute -right-10 -top-12 h-40 w-40 rounded-full bg-status-green/8 blur-2xl" />
-            <div className="relative flex items-start justify-between gap-4">
-              <div>
-                <p className="label-caps">Est. simple payback</p>
-                <p className="mt-2 font-mono text-[38px] font-medium leading-none tracking-tight text-ink">
-                  {analysis.estPaybackYears.toFixed(1)}
-                  <span className="ml-1 text-[15px] text-ink-muted">yrs</span>
-                </p>
-                <p className="mt-2 max-w-[290px] text-[10.5px] leading-snug text-ink-faint">
-                  {formatKw(analysis.recommendedKw)} at {site.settings.systemCostPerWattPkr} PKR/W ·{' '}
-                  {formatPkr(analysis.annualSavingsPkr)} annual savings.
-                </p>
-              </div>
-              <div
-                className={`flex shrink-0 flex-col items-center gap-1 rounded-xl border px-3 py-2 ${statusMeta.border} ${statusMeta.bg}`}
-              >
-                <span className={`text-[15px] font-bold tracking-[0.06em] ${statusMeta.text}`}>
-                  {statusMeta.label}
-                </span>
-                <span className="text-[8.5px] uppercase tracking-[0.14em] text-ink-faint">quote verdict</span>
-              </div>
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-ink-muted">
-              <span>
-                Vendor <span className="font-mono text-ink">{formatKw(analysis.quote.vendorQuotedKw)}</span>
-              </span>
-              <span>
-                Physics <span className="font-mono text-solar">{formatKw(analysis.recommendedKw)}</span>
-              </span>
-              <span>
-                Promised <span className="font-mono text-ink">{formatKwh(analysis.quote.vendorPromisedMonthlyKwh, 0)}</span>/mo
-              </span>
-              <span
-                className={`ml-auto rounded-full px-1.5 py-[1px] font-mono text-[9.5px] ${
-                  analysis.quote.overstatementPct > 0 ? 'bg-status-red/10 text-status-red' : 'bg-status-green/10 text-status-green'
-                }`}
-              >
-                {analysis.quote.overstatementPct >= 0 ? '+' : ''}
-                {analysis.quote.overstatementPct.toFixed(1)}%
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* KPI row */}
-        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-          <KpiTile
-            label="Usable PV capacity"
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiCard
+            label="Recommended solar"
             value={formatKw(analysis.recommendedKw)}
-            hint={`${formatArea(analysis.usableAreaM2)} usable · ${formatPct(site.settings.usableRoofFactor * 100, 0)} roof factor`}
-            icon={Zap}
-            tone="gold"
-          />
-          <KpiTile
-            label="Est. annual output"
-            value={formatKwh(analysis.annualKwh)}
-            hint={`${formatNumber(analysis.avgMonthlyKwh)} kWh/month average`}
+            detail={`${formatArea(analysis.usableAreaM2)} usable of ${formatArea(analysis.polygonAreaM2)}`}
             icon={Sun}
           />
-          <KpiTile
+          <KpiCard
+            label="Est. solar plates"
+            value={formatNumber(analysis.plateCount, 0)}
+            detail={`${analysis.arrayPlan.plateWatts} W plates · ${analysis.arrayPlan.primaryPlates} in Zone A`}
+            icon={PanelsTopLeft}
+          />
+          <KpiCard
+            label="Annual generation"
+            value={formatKwh(analysis.annualKwh)}
+            detail={`${formatNumber(analysis.avgMonthlyKwh, 0)} kWh average month`}
+            icon={Cloud}
+          />
+          <KpiCard
             label="Est. annual savings"
             value={formatPkr(analysis.annualSavingsPkr)}
-            hint={`${site.settings.electricityTariffPkr} PKR/kWh tariff`}
-            icon={Gauge}
-          />
-          <KpiTile
-            label="Avg heat derating"
-            value={formatPct(analysis.heatDeratingPct)}
-            hint={`cell temp ≈ ${analysis.avgCellTempC.toFixed(1)} °C · PR ${formatPct(
-              analysis.performanceRatio * 100,
-              0,
-            )}`}
-            icon={Thermometer}
-          />
-        </div>
-
-        {/* Charts row 1 */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <Panel
-            title="Monthly irradiance & generation"
-            subtitle="Open-Meteo archive irradiance, Tier 1 generation after thermal derating"
-            icon={Sun}
-          >
-            <div className="h-[248px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={monthly} margin={{ top: 6, right: 6, left: -20, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="barGold" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#E3C67D" stopOpacity={0.95} />
-                      <stop offset="100%" stopColor="#D4B46A" stopOpacity={0.55} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke={GRID} vertical={false} />
-                  <XAxis dataKey="label" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: GRID }} />
-                  <YAxis
-                    yAxisId="left"
-                    tick={AXIS_TICK}
-                    tickLine={false}
-                    axisLine={false}
-                    width={44}
-                    allowDecimals={false}
-                  />
-                  <YAxis
-                    yAxisId="right"
-                    orientation="right"
-                    tick={false}
-                    tickLine={false}
-                    axisLine={false}
-                    width={2}
-                    domain={[0, 'dataMax * 1.6']}
-                  />
-                  <Tooltip content={<IrradianceTooltip />} cursor={{ fill: 'rgba(212,180,106,0.07)' }} />
-                  <Bar
-                    yAxisId="left"
-                    dataKey="irradiationKwhM2"
-                    fill="url(#barGold)"
-                    radius={[3, 3, 0, 0]}
-                    barSize={17}
-                  />
-                  <Line
-                    yAxisId="right"
-                    type="monotone"
-                    dataKey="kwh"
-                    stroke="rgba(240,244,241,0.6)"
-                    strokeWidth={1.4}
-                    dot={false}
-                    activeDot={{ r: 3, fill: '#F0F4F1', stroke: '#0E1713' }}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          </Panel>
-
-          <Panel
-            title="Temperature range & PV heat exposure"
-            subtitle="Max (gold) vs min (dashed) air temperature — shading marks the 40–45 °C derating band"
-            icon={Thermometer}
-          >
-            <div className="h-[248px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={monthly} margin={{ top: 6, right: 8, left: -20, bottom: 0 }}>
-                  <CartesianGrid stroke={GRID} vertical={false} />
-                  <XAxis dataKey="label" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: GRID }} />
-                  <YAxis
-                    tick={AXIS_TICK}
-                    tickLine={false}
-                    axisLine={false}
-                    width={44}
-                    domain={[0, 'dataMax + 8']}
-                    allowDecimals={false}
-                    tickFormatter={(value: number) => `${Math.round(value)}`}
-                  />
-                  <ReferenceArea y1={40} y2={45} fill="#F87171" fillOpacity={0.07} />
-                  <Tooltip content={<TemperatureTooltip />} cursor={{ stroke: '#33473C', strokeWidth: 1 }} />
-                  <Line
-                    type="monotone"
-                    dataKey="tMaxC"
-                    stroke="#D4B46A"
-                    strokeWidth={2}
-                    dot={false}
-                    activeDot={{ r: 3.5, fill: '#D4B46A', stroke: '#0E1713' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="tMinC"
-                    stroke="#F0F4F1"
-                    strokeWidth={1.5}
-                    strokeDasharray="4 4"
-                    dot={false}
-                    activeDot={{ r: 3, fill: '#F0F4F1', stroke: '#0E1713' }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </Panel>
-        </div>
-
-        {/* Charts row 2 */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <Panel title="Roof / system allocation" subtitle="Spatial grid zoning across the digitised roof" icon={Gauge}>
-            <div className="flex flex-col items-center gap-4 sm:flex-row">
-              <div className="relative h-[196px] w-[196px] shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={allocationData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={58}
-                      outerRadius={84}
-                      paddingAngle={3}
-                      stroke="#0E1713"
-                      strokeWidth={2}
-                    >
-                      {allocationData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.hex} fillOpacity={0.88} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        background: '#15201B',
-                        border: '1px solid #26362E',
-                        borderRadius: 12,
-                        fontSize: 11,
-                        color: '#F0F4F1',
-                      }}
-                      formatter={(value: number) => [`${value.toFixed(1)}%`, 'share']}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="font-mono text-[17px] font-medium text-ink">
-                    {formatArea(analysis.polygonAreaM2)}
-                  </span>
-                  <span className="text-[9px] uppercase tracking-[0.14em] text-ink-faint">gross roof</span>
-                </div>
-              </div>
-              <div className="w-full space-y-2.5">
-                {allocationData.map((entry) => (
-                  <div key={entry.name} className="flex items-center gap-2.5">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                      style={{ backgroundColor: entry.hex, opacity: 0.9 }}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[11px] text-ink">{entry.name}</p>
-                      <p className="text-[9.5px] text-ink-faint">
-                        {formatArea(
-                          entry.name.startsWith('Optimal')
-                            ? analysis.allocation.optimalM2
-                            : entry.name.startsWith('Access')
-                              ? analysis.allocation.setbackM2
-                              : analysis.allocation.bufferM2,
-                        )}
-                      </p>
-                    </div>
-                    <span className="shrink-0 font-mono text-[11px] text-ink-muted">{entry.value.toFixed(1)}%</span>
-                  </div>
-                ))}
-                <div className="rounded-lg border border-hairline bg-forest-deep/50 px-2.5 py-2">
-                  <p className="text-[9.5px] leading-snug text-ink-faint">
-                    Optimal zone supports{' '}
-                    <span className="font-mono text-solar">{formatKw(analysis.recommendedKw)}</span>; setbacks and
-                    buffers are excluded from the usable roof factor.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </Panel>
-
-          <Panel title="Solar suitability radar" subtitle="Five screening axes, scored 0–100" icon={BadgeCheck}>
-            <div className="h-[228px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={analysis.radar} outerRadius="72%">
-                  <PolarGrid stroke="#26362E" />
-                  <PolarAngleAxis dataKey="metric" tick={{ fill: '#8FA197', fontSize: 10 }} />
-                  <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
-                  <Radar
-                    dataKey="score"
-                    stroke="#D4B46A"
-                    strokeWidth={1.8}
-                    fill="#D4B46A"
-                    fillOpacity={0.22}
-                    dot={{ r: 2.5, fill: '#D4B46A', stroke: '#0E1713' }}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: '#15201B',
-                      border: '1px solid #26362E',
-                      borderRadius: 12,
-                      fontSize: 11,
-                      color: '#F0F4F1',
-                    }}
-                    formatter={(value: number) => [`${value} / 100`, 'score']}
-                  />
-                </RadarChart>
-              </ResponsiveContainer>
-            </div>
-          </Panel>
-        </div>
-
-        {/* AI audit */}
-        <section className="card overflow-hidden">
-          <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
-            <div>
-              <h3 className="flex items-center gap-2 text-[12.5px] font-semibold text-ink">
-                <Sparkles size={13} className="text-solar" strokeWidth={1.9} />
-                Groq AI solar audit
-              </h3>
-              <p className="mt-0.5 max-w-[620px] text-[10.5px] leading-snug text-ink-faint">
-                The model receives only the Tier 1 computed figures and is forbidden from inventing or recalculating
-                kW, kWh, area, PKR or scores. Without an API key a deterministic memo is produced instead.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              {aiAudit && (
-                <span className="rounded-full border border-hairline px-2 py-1 font-mono text-[9.5px] text-ink-muted">
-                  {aiAudit.generatedBy === 'groq' ? aiAudit.model : 'deterministic tier-1'}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={onGenerateAi}
-                disabled={aiLoading}
-                className="btn-gold disabled:opacity-60"
-              >
-                {aiLoading ? (
-                  <Loader2 size={14} className="animate-spin" strokeWidth={2} />
-                ) : (
-                  <Sparkles size={14} strokeWidth={1.9} />
-                )}
-                {aiLoading ? 'Generating…' : aiAudit ? 'Regenerate AI Solar Audit' : 'Generate AI Solar Audit'}
-              </button>
-            </div>
-          </div>
-
-          <div className="border-t border-hairline px-5 py-4">
-            {!aiAudit && !aiLoading && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                {[
-                  { title: 'Executive Audit Summary', body: 'Bank-credit-officer view of yield, savings and payback.' },
-                  { title: 'Anti-Fraud Quote Verdict', body: 'Why the vendor quote is GREEN / AMBER / RED.' },
-                  { title: 'Hardware Planning Notes', body: 'Inverter sizing, battery backup and optimal tilt.' },
-                ].map((item) => (
-                  <div key={item.title} className="rounded-xl border border-dashed border-hairline px-3 py-3">
-                    <p className="text-[11px] font-medium text-ink-muted">{item.title}</p>
-                    <p className="mt-1 text-[10px] leading-snug text-ink-faint">{item.body}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {aiLoading && (
-              <div className="space-y-2 py-2">
-                {[0, 1, 2].map((row) => (
-                  <div key={row} className="animate-pulse-soft space-y-1.5">
-                    <div className="h-2.5 w-40 rounded bg-surface-hover" />
-                    <div className="h-2 w-full rounded bg-surface-hover/70" />
-                    <div className="h-2 w-[86%] rounded bg-surface-hover/70" />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {aiAudit && !aiLoading && (
-              <div className="grid gap-4 lg:grid-cols-3">
-                {aiAudit.sections.map((section) => (
-                  <div key={section.title} className="rounded-xl border border-hairline bg-forest-deep/40 p-3.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-solar">{section.title}</p>
-                    <div className="mt-1.5">
-                      <AiSectionBody body={section.body} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {aiAudit?.note && (
-              <p className="mt-3 flex items-start gap-1.5 text-[10px] italic text-status-amber/80">
-                <AlertTriangle size={10} className="mt-[2px] shrink-0" strokeWidth={2} />
-                {aiAudit.note}
-              </p>
-            )}
-          </div>
-        </section>
-
-        {/* Seasonal calendar */}
-        <Panel
-          title="Seasonal solar performance calendar"
-          subtitle="Jan–Dec generation profile with Pakistani season bands"
-          icon={CalendarClock}
-        >
-          <div className="grid grid-cols-6 gap-2 sm:grid-cols-12">
-            {monthly.map((month) => {
-              const meta = SEASON_META[month.season];
-              const height = Math.max(12, (month.kwh / maxKwh) * 78);
-              return (
-                <div key={month.monthIndex} className="group flex flex-col items-center gap-1">
-                  <span className="font-mono text-[9px] text-ink-faint">{formatNumber(month.kwh / 1000, 1)}k</span>
-                  <div className="flex h-[80px] w-full items-end">
-                    <div
-                      className="w-full rounded-t-[3px] transition-all duration-300 group-hover:opacity-100"
-                      style={{ height: `${height}px`, backgroundColor: meta.hex, opacity: 0.68 }}
-                      title={`${month.label}: ${formatNumber(month.kwh)} kWh · ${meta.label}`}
-                    />
-                  </div>
-                  <span className="text-[9.5px] font-medium text-ink-muted">{month.label}</span>
-                  <span className="h-[3px] w-full rounded-full" style={{ backgroundColor: meta.hex }} />
-                </div>
-              );
-            })}
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-hairline pt-2.5">
-            {(Object.keys(SEASON_META) as SeasonBand[]).map((season) => (
-              <div key={season} className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: SEASON_META[season].hex }} />
-                <span className="text-[10px] text-ink-muted">
-                  {SEASON_META[season].label}
-                  <span className="text-ink-faint"> · {formatKwh(seasonTotals[season], 0)}</span>
-                </span>
-              </div>
-            ))}
-            <span className="ml-auto text-[9.5px] text-ink-faint">
-              Best {strongest?.label} · weakest {weakest?.label}
-            </span>
-          </div>
-        </Panel>
-
-        {/* Planning tips + honesty */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <Panel
-            title="Expert planning tips"
-            subtitle="Derived from this site's climate, dust and quote profile"
+            detail={`at PKR ${site.settings.electricityTariffPkr}/kWh`}
             icon={BatteryCharging}
-            className="xl:col-span-2"
-          >
-            <div className="space-y-2.5">
-              <div className="flex gap-2.5 rounded-xl border border-hairline bg-forest-deep/40 p-3">
-                <Thermometer size={13} className="mt-[2px] shrink-0 text-solar" strokeWidth={2} />
-                <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                  Summer maxima reach <span className="font-mono text-ink">{Math.max(...monthly.map((m) => m.tMaxC)).toFixed(1)} °C</span>,
-                  pushing cell temperature to roughly{' '}
-                  <span className="font-mono text-ink">{Math.max(...monthly.map((m) => m.cellTempC)).toFixed(1)} °C</span>.
-                  Mount on a raised rail with 10–15 cm rear ventilation, keep the array out of the hot edge band, and
-                  expect the annual heat derating of{' '}
-                  <span className="font-mono text-solar">{formatPct(analysis.heatDeratingPct)}</span> — size the
-                  inverter for that, not for nameplate.
-                </p>
-              </div>
-              <div className="flex gap-2.5 rounded-xl border border-hairline bg-forest-deep/40 p-3">
-                <Leaf size={13} className="mt-[2px] shrink-0 text-status-amber" strokeWidth={2} />
-                <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                  PM2.5 is <span className="font-mono text-ink">{climate.current.pm25.toFixed(1)} µg/m³</span> with an
-                  EAQI of <span className="font-mono text-ink">{climate.current.europeanAqi.toFixed(0)}</span>, implying
-                  roughly <span className="font-mono text-status-amber">{formatPct(soiling, 1)}</span> soiling loss.
-                  Budget fortnightly cleaning from November to April (no monsoon wash) and model cleaning cost into
-                  the payback.
-                </p>
-              </div>
-              <div className="flex gap-2.5 rounded-xl border border-hairline bg-forest-deep/40 p-3">
-                <BadgeCheck
-                  size={13}
-                  className={`mt-[2px] shrink-0 ${statusMeta.text}`}
-                  strokeWidth={2}
-                />
-                <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                  Quote verdict is <span className={`font-semibold ${statusMeta.text}`}>{statusMeta.label}</span>: the
-                  vendor promises {formatKwh(analysis.quote.vendorPromisedMonthlyKwh)}/month against a physics baseline
-                  of {formatKwh(analysis.quote.physicsAvgMonthlyKwh)}/month (
-                  <span className="font-mono">{analysis.quote.overstatementPct >= 0 ? '+' : ''}
-                  {analysis.quote.overstatementPct.toFixed(1)}%</span>).{' '}
-                  {analysis.quote.status === 'GREEN'
-                    ? 'Lock this pricing in writing and move to a technical site survey.'
-                    : analysis.quote.status === 'AMBER'
-                      ? 'Ask for a written performance guarantee tied to kWh, not to estimated savings.'
-                      : 'Reject the projection, request a bankable yield study and re-quote against the usable roof.'}
-                </p>
-              </div>
-            </div>
-          </Panel>
-
-          <section className="card flex flex-col justify-between p-5">
-            <div>
-              <h3 className="flex items-center gap-2 text-[12.5px] font-semibold text-ink">
-                <AlertTriangle size={13} className="text-status-amber" strokeWidth={1.9} />
-                Engineering honesty
-              </h3>
-              <p className="mt-2 text-[11px] leading-relaxed text-ink-muted">
-                Satellites do not inspect underground cables, meters, or internal transformer ratings. Neighborhood
-                solar density is a screening proxy only; certified on-site electrical inspection is mandatory before
-                energizing.
-              </p>
-            </div>
-            <div className="mt-4 space-y-1.5 border-t border-hairline pt-3 text-[10px] text-ink-faint">
-              <p className="flex justify-between">
-                <span>Roof geometry source</span>
-                <span className="font-mono">digitised polygon</span>
-              </p>
-              <p className="flex justify-between">
-                <span>Irradiance source</span>
-                <span className="font-mono">{sourceLabel}</span>
-              </p>
-              <p className="flex justify-between">
-                <span>Feeder density</span>
-                <span className="font-mono">{site.settings.solarDensity}</span>
-              </p>
-              <p className="flex justify-between">
-                <span>Panel density</span>
-                <span className="font-mono">190 W/m²</span>
-              </p>
-              <p className="flex justify-between">
-                <span>Performance ratio</span>
-                <span className="font-mono">{formatPct(analysis.performanceRatio * 100, 0)}</span>
-              </p>
-            </div>
-          </section>
+          />
         </div>
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <GenerationChart analysis={analysis} />
+          <TemperatureChart analysis={analysis} />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+          <ZoneDonut analysis={analysis} />
+          <PlanCard analysis={analysis} density={site.settings.solarDensity} />
+        </div>
+
+        <SolarCalendar analysis={analysis} />
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <PlanningTips analysis={analysis} climate={climate} />
+          <Panel title="Climate window" subtitle="Data behind the plan">
+            <dl className="space-y-3">
+              {[
+                ['Selected range', `${range.start} → ${range.end}`],
+                ['Annual irradiation', `${formatNumber(climate.annualIrradiationKwhM2, 0)} kWh/m²`],
+                ['Average cell temperature', `${analysis.avgCellTempC.toFixed(0)} °C`],
+                ['Performance ratio', `${(analysis.performanceRatio * 100).toFixed(0)}%`],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-3">
+                  <dt className="text-[12px] text-ink-muted">{label}</dt>
+                  <dd className="font-mono text-[12px] text-ink">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-4 border-t border-hairline pt-4 text-[11px] leading-relaxed text-ink-faint">
+              Generation uses a 0.78 performance ratio and a heat derating factor derived from monthly maximum air
+              temperatures. Estimates, not guarantees.
+            </p>
+          </Panel>
+        </div>
+
+        <AiPlanCard aiPlan={aiPlan} loading={aiLoading} onGenerate={onGenerateAi} />
       </div>
     </div>
   );

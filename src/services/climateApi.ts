@@ -86,14 +86,12 @@ export function skyLabelForWeatherCode(code: number): string {
   return 'Mixed sky';
 }
 
-export function aqiBand(aqi: number): { label: string; hex: string; tone: 'good' | 'moderate' | 'bad' } {
-  if (!Number.isFinite(aqi)) return { label: 'Unknown', hex: '#8FA197', tone: 'moderate' };
-  if (aqi <= 20) return { label: 'Good', hex: '#34D399', tone: 'good' };
-  if (aqi <= 40) return { label: 'Fair', hex: '#34D399', tone: 'good' };
-  if (aqi <= 60) return { label: 'Moderate', hex: '#FBBF24', tone: 'moderate' };
-  if (aqi <= 80) return { label: 'Poor', hex: '#FBBF24', tone: 'moderate' };
-  if (aqi <= 100) return { label: 'Very poor', hex: '#F87171', tone: 'bad' };
-  return { label: 'Extremely poor', hex: '#F87171', tone: 'bad' };
+/** Neutral dust band for the environment strip — three steps, no traffic-light colouring. */
+export function dustBand(aqi: number): { label: 'Low' | 'Moderate' | 'High'; detail: string } {
+  if (!Number.isFinite(aqi)) return { label: 'Low', detail: 'air quality unavailable' };
+  if (aqi <= 40) return { label: 'Low', detail: 'light soiling' };
+  if (aqi <= 70) return { label: 'Moderate', detail: 'routine cleaning' };
+  return { label: 'High', detail: 'frequent cleaning' };
 }
 
 export function soilingLossPct(pm25: number): number {

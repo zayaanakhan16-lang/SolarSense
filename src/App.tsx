@@ -5,42 +5,76 @@ import MapWorkspace from './components/MapWorkspace';
 import AnalyticsView from './components/AnalyticsView';
 import QuoteModal from './components/QuoteModal';
 import type {
-  AiAuditResult,
+  AiPlanResult,
   BasemapLayer,
   ClimateDataset,
   DateRange,
   LatLng,
-  RiskFilter,
+  RoofLayout,
   Site,
+  SiteFilter,
+  SiteSettings,
   SolarAnalysis,
   SortMode,
   ViewMode,
 } from './types/solar';
-import { computeAnalysis, generateSpatialGrid, polygonCentroid } from './engine/solarPhysics';
+import {
+  PANEL_DENSITY_KW_PER_M2,
+  computeAnalysis,
+  generateRoofLayout,
+  polygonAreaM2,
+  polygonCentroid,
+} from './engine/solarPhysics';
 import { defaultDateRange, fetchClimate, regionalClimate } from './services/climateApi';
-import { generateSolarAudit } from './services/groqService';
+import { generateSolarPlan } from './services/groqService';
 import { exportAuditPdf } from './utils/pdfExport';
-import { PRESET_REGIONS, createSeedSites, createSiteFromPolygon } from './utils/seed';
+import { DEFAULT_SETTINGS, PRESET_REGIONS, createSeedSites, createSiteFromPolygon } from './utils/seed';
 
-const STORAGE_SITES = 'solarsense.sites.v2';
-const STORAGE_RANGE = 'solarsense.range.v2';
-const STORAGE_VIEW = 'solarsense.view.v2';
+const STORAGE_SITES = 'solarsense.sites.v3';
+const STORAGE_RANGE = 'solarsense.range.v3';
+const STORAGE_VIEW = 'solarsense.view.v3';
+
+function normaliseSettings(raw: unknown): SiteSettings {
+  const value = (raw ?? {}) as Partial<SiteSettings>;
+  const usable = Number(value.usableRoofFactor);
+  const tariff = Number(value.electricityTariffPkr);
+  const watts = Number(value.panelWatts);
+  return {
+    usableRoofFactor: Number.isFinite(usable)
+      ? Math.min(0.85, Math.max(0.4, usable))
+      : DEFAULT_SETTINGS.usableRoofFactor,
+    electricityTariffPkr: Number.isFinite(tariff) && tariff > 0 ? tariff : DEFAULT_SETTINGS.electricityTariffPkr,
+    solarDensity:
+      value.solarDensity === 'Low' || value.solarDensity === 'Medium' || value.solarDensity === 'High'
+        ? value.solarDensity
+        : DEFAULT_SETTINGS.solarDensity,
+    panelWatts: Number.isFinite(watts) && watts >= 250 && watts <= 800 ? watts : DEFAULT_SETTINGS.panelWatts,
+  };
+}
+
+function normaliseSite(raw: unknown): Site | null {
+  const value = raw as Partial<Site> | null;
+  if (!value || typeof value.id !== 'string' || !Array.isArray(value.polygon) || value.polygon.length < 3) {
+    return null;
+  }
+  return {
+    id: value.id,
+    name: typeof value.name === 'string' && value.name.trim() ? value.name : 'Roof site',
+    city: typeof value.city === 'string' && value.city.trim() ? value.city : 'Custom area',
+    polygon: value.polygon,
+    settings: normaliseSettings(value.settings),
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : new Date().toISOString(),
+    updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : new Date().toISOString(),
+  };
+}
 
 function loadSites(): Site[] {
   try {
     const raw = localStorage.getItem(STORAGE_SITES);
     if (!raw) return createSeedSites();
-    const parsed = JSON.parse(raw) as Site[];
+    const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return createSeedSites();
-    const valid = parsed.filter(
-      (site) =>
-        site &&
-        typeof site.id === 'string' &&
-        Array.isArray(site.polygon) &&
-        site.polygon.length >= 3 &&
-        site.settings,
-    );
-    return valid.length > 0 ? valid : [];
+    return parsed.map(normaliseSite).filter((site): site is Site => site !== null);
   } catch {
     return createSeedSites();
   }
@@ -59,8 +93,7 @@ function loadRange(): DateRange {
 }
 
 function loadView(): ViewMode {
-  const raw = localStorage.getItem(STORAGE_VIEW);
-  return raw === 'analytics' ? 'analytics' : 'map';
+  return localStorage.getItem(STORAGE_VIEW) === 'analytics' ? 'analytics' : 'map';
 }
 
 /** Rejects duplicate vertices produced by the double-click that closes a polygon. */
@@ -83,9 +116,16 @@ function cityForPolygon(polygon: LatLng[]): string {
   return best.distance < 0.75 ? best.label : 'Custom area';
 }
 
+function plateCountFor(site: Site): number {
+  const usable = polygonAreaM2(site.polygon) * Math.min(0.85, Math.max(0.4, site.settings.usableRoofFactor));
+  const kw = usable * PANEL_DENSITY_KW_PER_M2;
+  return Math.round((kw * 1000) / Math.max(250, site.settings.panelWatts));
+}
+
 export default function App() {
-  const [sites, setSites] = useState<Site[]>(loadSites);
-  const [activeSiteId, setActiveSiteId] = useState<string | null>(() => loadSites()[0]?.id ?? null);
+  const initialSites = useMemo(loadSites, []);
+  const [sites, setSites] = useState<Site[]>(initialSites);
+  const [activeSiteId, setActiveSiteId] = useState<string | null>(initialSites[0]?.id ?? null);
   const [view, setView] = useState<ViewMode>(loadView);
   const [range, setRange] = useState<DateRange>(loadRange);
 
@@ -93,19 +133,19 @@ export default function App() {
   const [climateLoading, setClimateLoading] = useState(false);
 
   const [basemap, setBasemap] = useState<BasemapLayer>('satellite');
-  const [showGrid, setShowGrid] = useState(true);
+  const [showLayout, setShowLayout] = useState(true);
   const [drawing, setDrawing] = useState(false);
   const [draft, setDraft] = useState<LatLng[]>([]);
   const [focusSignal, setFocusSignal] = useState(0);
 
-  const [modalOpen, setModalOpen] = useState(false);
+  const [settingsSiteId, setSettingsSiteId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  const [aiAudit, setAiAudit] = useState<AiAuditResult | null>(null);
+  const [aiPlan, setAiPlan] = useState<AiPlanResult | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<RiskFilter>('all');
+  const [filter, setFilter] = useState<SiteFilter>('all');
   const [sort, setSort] = useState<SortMode>('name');
 
   const draftRef = useRef<LatLng[]>([]);
@@ -113,37 +153,35 @@ export default function App() {
   const sitesRef = useRef<Site[]>(sites);
   sitesRef.current = sites;
 
-  const activeSite = useMemo(
-    () => sites.find((site) => site.id === activeSiteId) ?? null,
-    [sites, activeSiteId],
-  );
-
-  const analyses = useMemo(() => {
-    const map: Record<string, SolarAnalysis> = {};
+  /** Layouts and analyses share one pass so the map plates and the KPI numbers never disagree. */
+  const { analyses, layouts } = useMemo(() => {
+    const analysisMap: Record<string, SolarAnalysis> = {};
+    const layoutMap: Record<string, RoofLayout> = {};
     for (const site of sites) {
-      const climate = climates[site.id] ?? regionalClimate(polygonCentroid(site.polygon).lat, polygonCentroid(site.polygon).lng);
-      map[site.id] = computeAnalysis(site, climate);
+      const centroid = polygonCentroid(site.polygon);
+      const climate = climates[site.id] ?? regionalClimate(centroid.lat, centroid.lng);
+      const layout = generateRoofLayout(site.polygon, plateCountFor(site));
+      layoutMap[site.id] = layout;
+      analysisMap[site.id] = computeAnalysis(site, climate, layout);
     }
-    return map;
+    return { analyses: analysisMap, layouts: layoutMap };
   }, [sites, climates]);
 
+  const activeSite = useMemo(() => sites.find((site) => site.id === activeSiteId) ?? null, [sites, activeSiteId]);
   const activeAnalysis = activeSiteId ? analyses[activeSiteId] ?? null : null;
+  const activeLayout = activeSiteId ? layouts[activeSiteId] ?? null : null;
   const activeClimate = useMemo(() => {
     if (!activeSite) return null;
-    return (
-      climates[activeSite.id] ??
-      regionalClimate(polygonCentroid(activeSite.polygon).lat, polygonCentroid(activeSite.polygon).lng)
-    );
+    const centroid = polygonCentroid(activeSite.polygon);
+    return climates[activeSite.id] ?? regionalClimate(centroid.lat, centroid.lng);
   }, [activeSite, climates]);
+  const settingsSite = settingsSiteId ? sites.find((site) => site.id === settingsSiteId) ?? null : null;
 
-  const grid = useMemo(() => (activeSite ? generateSpatialGrid(activeSite.polygon) : null), [activeSite]);
-
-  /* ---------------- persistence ---------------- */
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SITES, JSON.stringify(sites));
     } catch {
-      /* storage full or blocked — app keeps working in-memory */
+      /* storage blocked — app keeps working in-memory */
     }
   }, [sites]);
 
@@ -156,7 +194,6 @@ export default function App() {
     }
   }, [range, view]);
 
-  /* ---------------- live climate ---------------- */
   const fetchToken = useRef(0);
   useEffect(() => {
     if (!activeSite) return undefined;
@@ -170,10 +207,7 @@ export default function App() {
       })
       .catch(() => {
         if (token !== fetchToken.current) return;
-        setClimates((prev) => ({
-          ...prev,
-          [activeSite.id]: regionalClimate(centroid.lat, centroid.lng),
-        }));
+        setClimates((prev) => ({ ...prev, [activeSite.id]: regionalClimate(centroid.lat, centroid.lng) }));
       })
       .finally(() => {
         if (token === fetchToken.current) setClimateLoading(false);
@@ -181,10 +215,9 @@ export default function App() {
     return undefined;
   }, [activeSite, range]);
 
-  /* ---------------- handlers ---------------- */
   const handleSelectSite = useCallback((id: string) => {
     setActiveSiteId(id);
-    setAiAudit(null);
+    setAiPlan(null);
     setDrawing(false);
     setDraft([]);
     setFocusSignal((prev) => prev + 1);
@@ -194,20 +227,21 @@ export default function App() {
     (id: string) => {
       const target = sites.find((site) => site.id === id);
       if (!target) return;
-      if (!window.confirm(`Delete "${target.name}" and its audit data?`)) return;
+      if (!window.confirm(`Delete "${target.name}" and its solar plan?`)) return;
       setSites((prev) => {
         const next = prev.filter((site) => site.id !== id);
         setActiveSiteId((current) => (current === id ? next[0]?.id ?? null : current));
         return next;
       });
-      setAiAudit(null);
+      setAiPlan(null);
     },
     [sites],
   );
 
   const handleSaveSite = useCallback((updated: Site) => {
     setSites((prev) => prev.map((site) => (site.id === updated.id ? updated : site)));
-    setModalOpen(false);
+    setSettingsSiteId(null);
+    setAiPlan(null);
   }, []);
 
   const handleStartDrawing = useCallback(() => {
@@ -232,9 +266,9 @@ export default function App() {
     setDrawing(false);
     setSites((prev) => [...prev, namedSite]);
     setActiveSiteId(namedSite.id);
-    setAiAudit(null);
+    setAiPlan(null);
     setFocusSignal((prev) => prev + 1);
-    setModalOpen(true);
+    setSettingsSiteId(namedSite.id);
   }, []);
 
   const handleCancelDraft = useCallback(() => {
@@ -256,19 +290,15 @@ export default function App() {
 
   const handleRangeChange = useCallback((next: DateRange) => {
     setRange(next);
-    setAiAudit(null);
+    setAiPlan(null);
   }, []);
 
   const handleGenerateAi = useCallback(async () => {
     if (!activeSite || !activeAnalysis || !activeClimate) return;
     setAiLoading(true);
     try {
-      const result = await generateSolarAudit({
-        site: activeSite,
-        analysis: activeAnalysis,
-        climate: activeClimate,
-      });
-      setAiAudit(result);
+      const result = await generateSolarPlan({ site: activeSite, analysis: activeAnalysis, climate: activeClimate });
+      setAiPlan(result);
     } finally {
       setAiLoading(false);
     }
@@ -283,12 +313,12 @@ export default function App() {
         analysis: activeAnalysis,
         climate: activeClimate,
         range,
-        aiAudit,
+        aiPlan,
       });
     } finally {
       window.setTimeout(() => setExporting(false), 600);
     }
-  }, [activeSite, activeAnalysis, activeClimate, range, aiAudit]);
+  }, [activeSite, activeAnalysis, activeClimate, range, aiPlan]);
 
   return (
     <div className="flex h-full flex-col bg-forest text-ink">
@@ -310,20 +340,19 @@ export default function App() {
               sites={sites}
               activeSiteId={activeSiteId}
               analyses={analyses}
-              grid={grid}
-              showGrid={showGrid}
+              layout={activeLayout}
+              showLayout={showLayout}
               basemap={basemap}
               drawing={drawing}
               draft={draft}
               focusSignal={focusSignal}
               onSelectSite={handleSelectSite}
-              onToggleGrid={() => setShowGrid((prev) => !prev)}
+              onToggleLayout={() => setShowLayout((prev) => !prev)}
               onBasemapChange={setBasemap}
               onToggleDrawing={handleToggleDrawing}
               onAddDraftPoint={handleAddDraftPoint}
               onFinishDraft={handleFinishDraft}
               onCancelDraft={handleCancelDraft}
-              onEditQuote={() => setModalOpen(true)}
               onDeleteSite={() => activeSiteId && handleDeleteSite(activeSiteId)}
               onFocusActive={() => setFocusSignal((prev) => prev + 1)}
             />
@@ -334,7 +363,7 @@ export default function App() {
               climate={activeClimate}
               climateLoading={climateLoading}
               range={range}
-              aiAudit={aiAudit}
+              aiPlan={aiPlan}
               aiLoading={aiLoading}
               onGenerateAi={() => void handleGenerateAi()}
             />
@@ -353,15 +382,16 @@ export default function App() {
           onSearchChange={setSearch}
           onSelectSite={handleSelectSite}
           onDeleteSite={handleDeleteSite}
+          onEditSite={setSettingsSiteId}
           onStartDrawing={handleStartDrawing}
         />
       </div>
 
-      {modalOpen && activeSite && activeAnalysis && (
+      {settingsSite && analyses[settingsSite.id] && (
         <QuoteModal
-          site={activeSite}
-          analysis={activeAnalysis}
-          onClose={() => setModalOpen(false)}
+          site={settingsSite}
+          analysis={analyses[settingsSite.id]}
+          onClose={() => setSettingsSiteId(null)}
           onSave={handleSaveSite}
         />
       )}

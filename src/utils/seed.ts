@@ -9,13 +9,11 @@ export const PRESET_REGIONS: PresetRegion[] = [
 export const DEFAULT_SETTINGS: SiteSettings = {
   usableRoofFactor: 0.65,
   electricityTariffPkr: 55,
-  systemCostPerWattPkr: 135,
-  vendorQuotedKw: 77.5,
-  vendorPromisedMonthlyKwh: 9850,
-  solarDensity: 'High',
+  solarDensity: 'Medium',
+  panelWatts: 585,
 };
 
-/** Clifton commercial rooftop, Karachi — PECHS-style dense commercial block. */
+/** Clifton commercial rooftop, Karachi. */
 const KARACHI_CLIFTON_POLYGON = [
   { lat: 24.814862, lng: 67.031884 },
   { lat: 24.814858, lng: 67.032121 },
@@ -29,8 +27,8 @@ export function createSeedSites(): Site[] {
   const now = new Date().toISOString();
   return [
     {
-      id: 'site-clifton-block-a',
-      name: 'Clifton Commercial Block A',
+      id: 'site-clifton-roof-a',
+      name: 'Clifton Roof Block A',
       city: 'Karachi, Sindh',
       polygon: KARACHI_CLIFTON_POLYGON,
       settings: { ...DEFAULT_SETTINGS },
@@ -44,7 +42,7 @@ export function createSiteFromPolygon(polygon: Site['polygon'], index: number): 
   const now = new Date().toISOString();
   return {
     id: `site-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name: `New Roof Site ${index}`,
+    name: `Roof Site ${index}`,
     city: 'Karachi, Sindh',
     polygon,
     settings: { ...DEFAULT_SETTINGS },

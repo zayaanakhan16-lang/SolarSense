@@ -16,6 +16,7 @@ import {
   Building2,
   Check,
   Crosshair,
+  Grid2x2,
   Layers,
   Loader2,
   MapPinned,
@@ -23,47 +24,38 @@ import {
   Pencil,
   Plus,
   Search,
-  Settings2,
   Trash2,
   X,
-  Grid3x3,
 } from 'lucide-react';
-import type {
-  BasemapLayer,
-  LatLng,
-  Site,
-  SolarAnalysis,
-  SpatialGrid,
-  ZoneKind,
-} from '../types/solar';
-import { QUOTE_STATUS_META, ZONE_META } from '../engine/solarPhysics';
+import type { BasemapLayer, LatLng, RoofLayout, Site, SolarAnalysis, ZoneKind } from '../types/solar';
+import { ZONE_META } from '../engine/solarPhysics';
 import { PRESET_REGIONS } from '../utils/seed';
 import { geocodeSearch } from '../services/climateApi';
-import { formatKw } from '../utils/format';
+import { formatKw, formatNumber } from '../utils/format';
 
 interface MapWorkspaceProps {
   sites: Site[];
   activeSiteId: string | null;
   analyses: Record<string, SolarAnalysis>;
-  grid: SpatialGrid | null;
-  showGrid: boolean;
+  layout: RoofLayout | null;
+  showLayout: boolean;
   basemap: BasemapLayer;
   drawing: boolean;
   draft: LatLng[];
   focusSignal: number;
   onSelectSite: (id: string) => void;
-  onToggleGrid: () => void;
+  onToggleLayout: () => void;
   onBasemapChange: (basemap: BasemapLayer) => void;
   onToggleDrawing: () => void;
   onAddDraftPoint: (point: LatLng) => void;
   onFinishDraft: () => void;
   onCancelDraft: () => void;
-  onEditQuote: () => void;
   onDeleteSite: () => void;
   onFocusActive: () => void;
 }
 
 const ESC_KEY = 'Escape';
+const ZONE_ORDER: ZoneKind[] = ['primary', 'secondary', 'setback'];
 
 function MapBinder({ onReady }: { onReady: (map: LeafletMap) => void }) {
   const map = useMap();
@@ -93,7 +85,7 @@ function FlyController({
         [minLat, minLng],
         [maxLat, maxLng],
       ],
-      { padding: [130, 130], duration: 0.9, maxZoom: 20 },
+      { padding: [140, 140], duration: 0.9, maxZoom: 20 },
     );
   }, [signal, map]);
 
@@ -152,14 +144,12 @@ function ToolButton({
   icon: Icon,
   onClick,
   active = false,
-  danger = false,
   disabled = false,
 }: {
   label: string;
   icon: typeof Layers;
   onClick: () => void;
   active?: boolean;
-  danger?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -169,17 +159,13 @@ function ToolButton({
         aria-label={label}
         onClick={onClick}
         disabled={disabled}
-        className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all duration-200 disabled:opacity-30 ${
-          active
-            ? 'border-solar/60 bg-solar/20 text-solar shadow-[0_0_18px_-6px_rgba(212,180,106,0.6)]'
-            : danger
-              ? 'border-transparent bg-transparent text-ink-muted hover:bg-status-red/12 hover:text-status-red'
-              : 'border-transparent bg-transparent text-ink-muted hover:bg-surface-hover hover:text-ink'
+        className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors duration-200 disabled:opacity-30 ${
+          active ? 'bg-solar/20 text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
         }`}
       >
         <Icon size={15} strokeWidth={1.7} />
       </button>
-      <span className="pointer-events-none absolute left-full top-1/2 z-10 ml-2 -translate-y-1/2 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 py-1 text-[10px] text-ink opacity-0 shadow-float transition-opacity duration-150 group-hover:opacity-100">
+      <span className="pointer-events-none absolute left-full top-1/2 z-10 ml-2 -translate-y-1/2 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 py-1 text-[10.5px] text-ink opacity-0 shadow-card transition-opacity duration-150 group-hover:opacity-100">
         {label}
       </span>
     </div>
@@ -190,20 +176,19 @@ export function MapWorkspace({
   sites,
   activeSiteId,
   analyses,
-  grid,
-  showGrid,
+  layout,
+  showLayout,
   basemap,
   drawing,
   draft,
   focusSignal,
   onSelectSite,
-  onToggleGrid,
+  onToggleLayout,
   onBasemapChange,
   onToggleDrawing,
   onAddDraftPoint,
   onFinishDraft,
   onCancelDraft,
-  onEditQuote,
   onDeleteSite,
   onFocusActive,
 }: MapWorkspaceProps) {
@@ -226,10 +211,10 @@ export function MapWorkspace({
     map.invalidateSize();
   }, [map]);
 
-  const gridFeatures = useMemo(() => {
+  const zoneFeatures = useMemo(() => {
     const make = (kind: ZoneKind): FeatureCollection<GeoPolygon> => ({
       type: 'FeatureCollection',
-      features: (grid?.cells ?? [])
+      features: (layout?.cells ?? [])
         .filter((cell) => cell.kind === kind)
         .map<Feature<GeoPolygon>>((cell) => ({
           type: 'Feature',
@@ -240,8 +225,25 @@ export function MapWorkspace({
           },
         })),
     });
-    return { optimal: make('optimal'), setback: make('setback'), buffer: make('buffer') };
-  }, [grid]);
+    return { primary: make('primary'), secondary: make('secondary'), setback: make('setback') };
+  }, [layout]);
+
+  const plateFeatures = useMemo(() => {
+    const make = (zone: 'primary' | 'secondary'): FeatureCollection<GeoPolygon> => ({
+      type: 'FeatureCollection',
+      features: (layout?.plates ?? [])
+        .filter((plate) => plate.zone === zone)
+        .map<Feature<GeoPolygon>>((plate) => ({
+          type: 'Feature',
+          properties: { zone },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [[...plate.ring.map(([lat, lng]) => [lng, lat]), [plate.ring[0][1], plate.ring[0][0]]]],
+          },
+        })),
+    });
+    return { primary: make('primary'), secondary: make('secondary') };
+  }, [layout]);
 
   const draftPositions = useMemo(
     () => draft.map((point) => [point.lat, point.lng] as [number, number]),
@@ -313,19 +315,33 @@ export function MapWorkspace({
           />
         )}
 
-        {showGrid && grid && !drawing && (
+        {showLayout && layout && !drawing && (
           <>
-            {(['optimal', 'setback', 'buffer'] as ZoneKind[]).map((kind) => (
+            {ZONE_ORDER.map((kind) => (
               <GeoJSON
-                key={`grid-${kind}`}
-                data={gridFeatures[kind]}
+                key={`zone-${kind}`}
+                data={zoneFeatures[kind]}
                 interactive={false}
                 style={() => ({
                   color: ZONE_META[kind].hex,
-                  weight: 0.6,
-                  opacity: 0.65,
+                  weight: 0.4,
+                  opacity: 0.45,
                   fillColor: ZONE_META[kind].hex,
-                  fillOpacity: kind === 'optimal' ? 0.34 : 0.26,
+                  fillOpacity: kind === 'setback' ? 0.22 : 0.16,
+                })}
+              />
+            ))}
+            {(['primary', 'secondary'] as Array<'primary' | 'secondary'>).map((zone) => (
+              <GeoJSON
+                key={`plates-${zone}`}
+                data={plateFeatures[zone]}
+                interactive={false}
+                style={() => ({
+                  color: '#0E1713',
+                  weight: 0.5,
+                  opacity: 0.9,
+                  fillColor: ZONE_META[zone].hex,
+                  fillOpacity: 0.92,
                 })}
               />
             ))}
@@ -334,18 +350,16 @@ export function MapWorkspace({
 
         {sites.map((site) => {
           const active = site.id === activeSiteId;
-          const status = analyses[site.id]?.quote.status ?? 'GREEN';
-          const hex = QUOTE_STATUS_META[status].hex;
           return (
             <Polygon
               key={site.id}
               positions={site.polygon.map((point) => [point.lat, point.lng] as [number, number])}
               pathOptions={{
-                color: active ? '#D4B46A' : hex,
-                weight: active ? 2.2 : 1.4,
-                opacity: active ? 1 : 0.8,
-                fillColor: active ? '#D4B46A' : hex,
-                fillOpacity: active ? 0.1 : 0.05,
+                color: active ? '#D4B46A' : '#8FA197',
+                weight: active ? 2 : 1.2,
+                opacity: active ? 1 : 0.7,
+                fillColor: '#D4B46A',
+                fillOpacity: active ? 0.06 : 0.02,
                 dashArray: active ? undefined : '6 5',
               }}
               eventHandlers={{ click: () => onSelectSite(site.id) }}
@@ -364,8 +378,8 @@ export function MapWorkspace({
         {activeAnalysis && !drawing && (
           <CircleMarker
             center={[activeAnalysis.centroid.lat, activeAnalysis.centroid.lng]}
-            radius={4}
-            pathOptions={{ color: '#0E1713', weight: 1.5, fillColor: '#D4B46A', fillOpacity: 1 }}
+            radius={3.5}
+            pathOptions={{ color: '#0E1713', weight: 1.5, fillColor: '#F8FAF8', fillOpacity: 1 }}
             interactive={false}
           />
         )}
@@ -419,10 +433,9 @@ export function MapWorkspace({
         />
       </MapContainer>
 
-      {/* Geocoder */}
-      <div className="pointer-events-auto absolute left-4 top-4 z-[600] w-[336px]">
-        <div className="glass rounded-xl shadow-float">
-          <div className="flex items-center gap-2 px-3 py-2">
+      <div className="pointer-events-auto absolute left-5 top-5 z-[600] w-[336px]">
+        <div className="rounded-xl border border-hairline bg-surface shadow-card">
+          <div className="flex items-center gap-2 px-3.5 py-2.5">
             <Search size={14} className="shrink-0 text-ink-faint" strokeWidth={1.9} />
             <input
               value={query}
@@ -431,8 +444,8 @@ export function MapWorkspace({
                 if (event.key === 'Enter') void runSearch();
                 if (event.key === ESC_KEY) setResults([]);
               }}
-              placeholder="Search an address or place…"
-              className="w-full bg-transparent text-[12px] text-ink placeholder:text-ink-faint outline-none"
+              placeholder="Search a place or address…"
+              className="w-full bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-faint"
             />
             <button
               type="button"
@@ -443,32 +456,32 @@ export function MapWorkspace({
               {searching ? <Loader2 size={13} className="animate-spin" /> : <Crosshair size={13} strokeWidth={1.9} />}
             </button>
           </div>
-          <div className="flex items-center gap-1 border-t border-hairline px-3 py-1.5">
+          <div className="flex items-center gap-1.5 border-t border-hairline px-3.5 py-2">
             <MapPinned size={11} className="text-ink-faint" strokeWidth={1.9} />
-            <span className="mr-1 text-[9.5px] uppercase tracking-[0.14em] text-ink-faint">Jump</span>
+            <span className="mr-0.5 text-[10px] uppercase tracking-[0.12em] text-ink-faint">Jump</span>
             {PRESET_REGIONS.map((region) => (
               <button
                 key={region.id}
                 type="button"
                 onClick={() => jumpTo(region.lat, region.lng, region.zoom)}
-                className="rounded-full border border-hairline px-2 py-[2px] text-[10px] text-ink-muted transition-colors duration-150 hover:border-solar/50 hover:text-solar"
+                className="rounded-full border border-hairline px-2.5 py-[3px] text-[10.5px] text-ink-muted transition-colors duration-150 hover:border-solar/50 hover:text-solar"
               >
                 {region.label}
               </button>
             ))}
           </div>
           {(results.length > 0 || searchError) && (
-            <div className="max-h-[240px] overflow-y-auto border-t border-hairline p-1">
-              {searchError && <p className="px-2.5 py-2 text-[10.5px] text-status-amber">{searchError}</p>}
+            <div className="max-h-[240px] overflow-y-auto border-t border-hairline p-1.5">
+              {searchError && <p className="px-2.5 py-2 text-[11px] text-ink-muted">{searchError}</p>}
               {results.map((result) => (
                 <button
                   key={`${result.lat}-${result.lng}-${result.displayName.slice(0, 24)}`}
                   type="button"
                   onClick={() => jumpTo(result.lat, result.lng, 17)}
-                  className="flex w-full items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-surface-hover"
+                  className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 hover:bg-surface-hover"
                 >
-                  <MapPinned size={11} className="mt-[2px] shrink-0 text-solar/70" strokeWidth={1.9} />
-                  <span className="line-clamp-2 text-[10.5px] leading-snug text-ink-muted">{result.displayName}</span>
+                  <MapPinned size={11} className="mt-[3px] shrink-0 text-solar/70" strokeWidth={1.9} />
+                  <span className="line-clamp-2 text-[11px] leading-snug text-ink-muted">{result.displayName}</span>
                 </button>
               ))}
             </div>
@@ -476,14 +489,8 @@ export function MapWorkspace({
         </div>
       </div>
 
-      {/* Left vertical toolbar */}
-      <div className="absolute left-4 top-[150px] z-[600] flex flex-col items-center gap-1 rounded-2xl border border-hairline bg-surface/95 p-1.5 shadow-float backdrop-blur-md">
-        <ToolButton
-          label="Layers"
-          icon={Layers}
-          active={layersOpen}
-          onClick={() => setLayersOpen((prev) => !prev)}
-        />
+      <div className="absolute left-5 top-[168px] z-[600] flex flex-col items-center gap-1 rounded-2xl border border-hairline bg-surface/95 p-1.5 shadow-card backdrop-blur-md">
+        <ToolButton label="Layers" icon={Layers} active={layersOpen} onClick={() => setLayersOpen((prev) => !prev)} />
         <ToolButton label="Zoom in" icon={Plus} onClick={() => map?.zoomIn()} />
         <ToolButton label="Zoom out" icon={Minus} onClick={() => map?.zoomOut()} />
         <div className="my-1 h-px w-6 bg-hairline" />
@@ -494,21 +501,20 @@ export function MapWorkspace({
           onClick={onToggleDrawing}
         />
         <ToolButton
-          label={showGrid ? 'Hide spatial grid' : 'Spatial grid overlay'}
-          icon={Grid3x3}
-          active={showGrid}
-          onClick={onToggleGrid}
+          label={showLayout ? 'Hide roof zones & plates' : 'Show roof zones & plates'}
+          icon={Grid2x2}
+          active={showLayout}
+          onClick={onToggleLayout}
+          disabled={!layout}
         />
-        <ToolButton label="Edit quote / site" icon={Settings2} onClick={onEditQuote} disabled={!activeSite} />
-        <ToolButton label="Delete polygon" icon={Trash2} danger onClick={onDeleteSite} disabled={!activeSite} />
+        <ToolButton label="Delete roof" icon={Trash2} onClick={onDeleteSite} disabled={!activeSite} />
         <div className="my-1 h-px w-6 bg-hairline" />
-        <ToolButton label="Locate / reset view" icon={Crosshair} onClick={onFocusActive} disabled={!activeSite} />
+        <ToolButton label="Reset view" icon={Crosshair} onClick={onFocusActive} disabled={!activeSite} />
       </div>
 
-      {/* Layers popover */}
       {layersOpen && (
-        <div className="absolute left-[68px] top-[150px] z-[600] w-[210px] animate-scale-in rounded-xl border border-hairline bg-surface p-2.5 shadow-float">
-          <p className="label-caps mb-2 px-1">Basemap</p>
+        <div className="absolute left-[72px] top-[168px] z-[600] w-[214px] animate-scale-in rounded-xl border border-hairline bg-surface p-2.5 shadow-card">
+          <p className="mb-2 px-1 text-[10px] uppercase tracking-[0.12em] text-ink-faint">Basemap</p>
           {(
             [
               { id: 'satellite' as BasemapLayer, label: 'Satellite (Esri)' },
@@ -519,8 +525,8 @@ export function MapWorkspace({
               key={option.id}
               type="button"
               onClick={() => onBasemapChange(option.id)}
-              className={`mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] transition-colors duration-150 ${
-                basemap === option.id ? 'bg-solar/12 text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+              className={`mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition-colors duration-150 ${
+                basemap === option.id ? 'text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
               }`}
             >
               {option.label}
@@ -530,19 +536,19 @@ export function MapWorkspace({
           <div className="my-1.5 h-px bg-hairline" />
           <button
             type="button"
-            onClick={onToggleGrid}
-            className={`mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] transition-colors duration-150 ${
-              showGrid ? 'bg-solar/12 text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+            onClick={onToggleLayout}
+            className={`mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition-colors duration-150 ${
+              showLayout ? 'text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
             }`}
           >
-            Spatial grid overlay
-            {showGrid && <Check size={11} strokeWidth={2.4} />}
+            Roof zones &amp; plates
+            {showLayout && <Check size={11} strokeWidth={2.4} />}
           </button>
           <button
             type="button"
             onClick={() => setShowLabels((prev) => !prev)}
-            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] transition-colors duration-150 ${
-              showLabels ? 'bg-solar/12 text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition-colors duration-150 ${
+              showLabels ? 'text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
             }`}
           >
             Place labels
@@ -551,24 +557,23 @@ export function MapWorkspace({
         </div>
       )}
 
-      {/* Drawing banner */}
       {drawing && (
-        <div className="absolute left-1/2 top-4 z-[600] -translate-x-1/2 animate-fade-in">
-          <div className="flex items-center gap-3 rounded-full border border-solar/40 bg-surface/95 py-1.5 pl-3.5 pr-1.5 shadow-float backdrop-blur-md">
+        <div className="absolute left-1/2 top-5 z-[600] -translate-x-1/2 animate-fade-in">
+          <div className="flex items-center gap-3 rounded-full border border-hairline bg-surface/95 py-1.5 pl-4 pr-1.5 shadow-card backdrop-blur-md">
             <Pencil size={13} className="text-solar" strokeWidth={1.9} />
-            <span className="text-[11px] text-ink-muted">
+            <span className="text-[11.5px] text-ink-muted">
               Click to add vertices
               <span className="mx-1.5 text-ink-faint">·</span>
               double-click or click the first vertex to close
             </span>
-            <span className="rounded-full bg-forest-deep px-2 py-0.5 font-mono text-[10px] text-solar">
+            <span className="rounded-full bg-forest px-2 py-0.5 font-mono text-[10.5px] text-solar">
               {draft.length} pt
             </span>
             <button
               type="button"
               onClick={onFinishDraft}
               disabled={draft.length < 3}
-              className="rounded-full bg-[#F8FAF8] px-2.5 py-1 text-[10.5px] font-medium text-forest transition-opacity duration-150 disabled:opacity-40"
+              className="rounded-full bg-[#F8FAF8] px-3 py-1 text-[11px] font-medium text-forest transition-opacity duration-150 disabled:opacity-40"
             >
               Finish
             </button>
@@ -576,7 +581,7 @@ export function MapWorkspace({
               type="button"
               onClick={onCancelDraft}
               aria-label="Cancel drawing"
-              className="rounded-full p-1 text-ink-muted transition-colors duration-150 hover:bg-surface-hover hover:text-status-red"
+              className="rounded-full p-1 text-ink-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
               <X size={13} strokeWidth={2.2} />
             </button>
@@ -584,31 +589,28 @@ export function MapWorkspace({
         </div>
       )}
 
-      {/* Zone legend */}
-      {showGrid && grid && !drawing && (
-        <div className="absolute bottom-6 left-4 z-[600] rounded-xl border border-hairline bg-surface/95 p-2.5 shadow-float backdrop-blur-md">
-          <p className="label-caps mb-1.5">Spatial zoning</p>
-          {(Object.keys(ZONE_META) as ZoneKind[]).map((kind) => (
+      {showLayout && layout && !drawing && (
+        <div className="absolute bottom-6 left-5 z-[600] rounded-xl border border-hairline bg-surface/95 px-3.5 py-3 shadow-card backdrop-blur-md">
+          <p className="mb-2 text-[10px] uppercase tracking-[0.12em] text-ink-faint">Roof zones</p>
+          {ZONE_ORDER.map((kind) => (
             <div key={kind} className="flex items-center gap-2 py-[3px]">
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                style={{ backgroundColor: ZONE_META[kind].hex, opacity: 0.85 }}
+                style={{ backgroundColor: ZONE_META[kind].hex, opacity: 0.9 }}
               />
-              <span className="text-[10px] text-ink-muted">{ZONE_META[kind].label}</span>
+              <span className="text-[11px] text-ink-muted">{ZONE_META[kind].label}</span>
             </div>
           ))}
         </div>
       )}
 
-      {/* Active site chip */}
       {activeSite && activeAnalysis && !drawing && (
-        <div className="absolute bottom-6 right-4 z-[600] flex items-center gap-2 rounded-xl border border-hairline bg-surface/95 px-3 py-2 shadow-float backdrop-blur-md">
-          <Building2 size={13} className="text-solar" strokeWidth={1.8} />
+        <div className="absolute bottom-6 right-5 z-[600] flex items-center gap-2.5 rounded-xl border border-hairline bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur-md">
+          <Building2 size={14} className="text-solar" strokeWidth={1.8} />
           <div className="leading-tight">
-            <p className="text-[11px] font-medium text-ink">{activeSite.name}</p>
-            <p className="font-mono text-[9.5px] text-ink-faint">
-              {formatKw(activeAnalysis.recommendedKw)} · {QUOTE_STATUS_META[activeAnalysis.quote.status].label} ·
-              centroid {activeAnalysis.centroid.lat.toFixed(4)}, {activeAnalysis.centroid.lng.toFixed(4)}
+            <p className="text-[11.5px] font-medium text-ink">{activeSite.name}</p>
+            <p className="mt-0.5 font-mono text-[10.5px] text-ink-faint">
+              {formatKw(activeAnalysis.recommendedKw)} · {formatNumber(activeAnalysis.plateCount, 0)} plates
             </p>
           </div>
         </div>

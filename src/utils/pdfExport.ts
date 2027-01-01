@@ -1,30 +1,31 @@
 import * as jsPdfNamespace from 'jspdf';
 import * as autoTableNamespace from 'jspdf-autotable';
-import type { AiAuditResult, ClimateDataset, DateRange, Site, SolarAnalysis } from '../types/solar';
-import { formatArea, formatKwh, formatKw, formatNumber, formatPct, formatPkr } from './format';
+import type { AiPlanResult, ClimateDataset, DateRange, Site, SolarAnalysis, ZoneKind } from '../types/solar';
+import { formatNumber } from './format';
 
 export interface AuditExportPayload {
   site: Site;
   analysis: SolarAnalysis;
   climate: ClimateDataset;
   range: DateRange;
-  aiAudit: AiAuditResult | null;
+  aiPlan: AiPlanResult | null;
 }
 
 const PAGE_W = 210;
 const PAGE_H = 297;
-const MARGIN = 14;
+const MARGIN = 18;
 const CONTENT_W = PAGE_W - MARGIN * 2;
+const BOTTOM = PAGE_H - 20;
 
-const FOREST: [number, number, number] = [14, 23, 19];
-const SURFACE: [number, number, number] = [21, 32, 27];
-const GOLD: [number, number, number] = [212, 180, 106];
-const INK: [number, number, number] = [30, 42, 36];
-const MUTED: [number, number, number] = [110, 128, 119];
+const BLACK: [number, number, number] = [0, 0, 0];
+const GREY_TEXT: [number, number, number] = [90, 90, 90];
+const RULE: [number, number, number] = [204, 204, 204];
+const RULE_LIGHT: [number, number, number] = [229, 229, 229];
 
-/** jsPDF core fonts only cover Latin-1; swap out the few glyphs that would render as garbage. */
+/** jsPDF core fonts only cover Latin-1; swap out glyphs that would render as garbage. */
 function safe(text: string): string {
   return text
+    .replace(/[\u00A0\u2007\u2009\u200B\u202F]/g, ' ')
     .replace(/[\u2190-\u21FF\u2700-\u27BF\u2B00-\u2BFF]/g, (m) => (m === '→' ? 'to' : '-'))
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
@@ -32,6 +33,7 @@ function safe(text: string): string {
     .replace(/\u00B7/g, '-')
     .replace(/\u2022/g, '-')
     .replace(/[\u2500-\u257F]/g, '-')
+    .replace(/\u00B2/g, '2')
     .replace(/[\uFE0F\u200D]/g, '');
 }
 
@@ -65,330 +67,289 @@ const applyAutoTable = firstFunction<AutoTable>([
 
 type Doc = InstanceType<JsPdfConstructor> & { lastAutoTable?: { finalY: number } };
 
-export function exportAuditPdf({ site, analysis, climate, range, aiAudit }: AuditExportPayload): void {
+const PLAIN_TABLE = {
+  theme: 'plain' as const,
+  styles: {
+    font: 'helvetica',
+    fontSize: 9,
+    textColor: BLACK,
+    cellPadding: { top: 2.2, right: 2, bottom: 2.2, left: 2 },
+    lineColor: RULE_LIGHT,
+    lineWidth: 0,
+  },
+  headStyles: {
+    fontStyle: 'bold' as const,
+    textColor: BLACK,
+    fillColor: false as const,
+    lineWidth: { bottom: 0.3, top: 0, left: 0, right: 0 },
+    lineColor: RULE,
+  },
+  bodyStyles: { lineWidth: { bottom: 0.1, top: 0, left: 0, right: 0 }, lineColor: RULE_LIGHT },
+  rowPageBreak: 'avoid' as const,
+  alternateRowStyles: { fillColor: false as const },
+  margin: { left: MARGIN, right: MARGIN },
+};
+
+export function exportAuditPdf({ site, analysis, climate, range, aiPlan }: AuditExportPayload): void {
   const doc = new JsPdf({ unit: 'mm', format: 'a4', compress: true }) as Doc;
   const generatedAt = new Date();
-  let cursor = 0;
-
-  const pageFooter = () => {
-    const page = doc.getNumberOfPages();
-    doc.setFillColor(...FOREST);
-    doc.rect(0, PAGE_H - 12, PAGE_W, 12, 'F');
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...GOLD);
-    doc.text('SOLARSENSE', MARGIN, PAGE_H - 5);
-    doc.setTextColor(150, 168, 158);
-    doc.text(
-      'Satellite estimates - verify on-site before energizing',
-      MARGIN + 24,
-      PAGE_H - 5,
-    );
-    doc.text(`Page ${page}`, PAGE_W - MARGIN, PAGE_H - 5, { align: 'right' });
-  };
+  let cursor = MARGIN;
 
   const ensureSpace = (needed: number) => {
-    if (cursor + needed > PAGE_H - 22) {
-      pageFooter();
+    if (cursor + needed > BOTTOM) {
       doc.addPage();
       cursor = MARGIN;
     }
   };
 
-  const sectionTitle = (title: string, subtitle?: string) => {
+  const rule = (width = CONTENT_W, color = RULE, weight = 0.3) => {
+    doc.setDrawColor(...color);
+    doc.setLineWidth(weight);
+    doc.line(MARGIN, cursor, MARGIN + width, cursor);
+  };
+
+  const sectionTitle = (title: string) => {
     ensureSpace(16);
+    cursor += 8;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(...GOLD);
+    doc.setFontSize(10.5);
+    doc.setTextColor(...BLACK);
     doc.text(safe(title.toUpperCase()), MARGIN, cursor);
-    doc.setDrawColor(224, 230, 226);
-    doc.setLineWidth(0.2);
-    doc.line(MARGIN + doc.getTextWidth(safe(title.toUpperCase())) + 3, cursor - 1, PAGE_W - MARGIN, cursor - 1);
+    cursor += 2;
+    rule();
     cursor += 5;
-    if (subtitle) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.6);
-      doc.setTextColor(...MUTED);
-      const lines = doc.splitTextToSize(safe(subtitle), CONTENT_W);
-      doc.text(lines, MARGIN, cursor);
-      cursor += lines.length * 3.6 + 1;
+  };
+
+  const paragraph = (text: string, size = 9.5, lineGap = 4.4) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(size);
+    doc.setTextColor(...GREY_TEXT);
+    const lines = doc.splitTextToSize(safe(text), CONTENT_W) as string[];
+    for (const line of lines) {
+      ensureSpace(lineGap + 2);
+      doc.text(line, MARGIN, cursor);
+      cursor += lineGap;
     }
+    cursor += 2;
   };
 
-  /* ---------------- Header band ---------------- */
-  doc.setFillColor(...FOREST);
-  doc.rect(0, 0, PAGE_W, 42, 'F');
-  doc.setFillColor(...GOLD);
-  doc.rect(0, 42, PAGE_W, 0.9, 'F');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(240, 244, 241);
-  doc.text('SolarSense', MARGIN, 18);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
-  doc.setTextColor(212, 180, 106);
-  doc.text('SATELLITE SOLAR AUDIT  /  ANTI-FRAUD QUOTE VERIFICATION', MARGIN, 24);
-
-  doc.setTextColor(240, 244, 241);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  const siteTitle = doc.splitTextToSize(safe(site.name), CONTENT_W - 62)[0];
-  doc.text(siteTitle, MARGIN, 32);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
-  doc.setTextColor(150, 168, 158);
-  doc.text(
-    safe(
-      `${site.city}  |  ${analysis.centroid.lat.toFixed(5)}, ${analysis.centroid.lng.toFixed(5)}  |  ${formatArea(
-        analysis.polygonAreaM2,
-      )} gross roof`,
-    ),
-    MARGIN,
-    37.5,
-  );
-
-  doc.setTextColor(212, 180, 106);
-  doc.setFontSize(8.4);
-  doc.text(safe(`Audit generated ${generatedAt.toLocaleString('en-GB')}`), PAGE_W - MARGIN, 18, { align: 'right' });
-  doc.setTextColor(150, 168, 158);
-  doc.setFontSize(7.6);
-  doc.text(safe(`Climate baseline ${range.start} to ${range.end}`), PAGE_W - MARGIN, 24, { align: 'right' });
-  doc.text(safe(`Data source: ${climate.source}`), PAGE_W - MARGIN, 29, { align: 'right' });
-
-  cursor = 52;
-
-  /* ---------------- Verdict banner ---------------- */
-  const verdictRgb: Record<string, [number, number, number]> = {
-    GREEN: [52, 211, 153],
-    AMBER: [251, 191, 36],
-    RED: [248, 113, 113],
+  const keyValueBlock = (rows: Array<[string, string]>) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    for (const [key, value] of rows) {
+      ensureSpace(7);
+      doc.setTextColor(...GREY_TEXT);
+      doc.text(safe(key), MARGIN, cursor);
+      doc.setTextColor(...BLACK);
+      doc.text(safe(value), MARGIN + 62, cursor);
+      cursor += 6;
+      rule(CONTENT_W, RULE_LIGHT, 0.1);
+    }
+    cursor += 3;
   };
-  const tint = verdictRgb[analysis.quote.status];
-  doc.setFillColor(244, 247, 245);
-  doc.roundedRect(MARGIN, cursor, CONTENT_W, 20, 2, 2, 'F');
-  doc.setFillColor(tint[0], tint[1], tint[2]);
-  doc.roundedRect(MARGIN, cursor, 2.4, 20, 1.2, 1.2, 'F');
+
+  const runAutoTable = (options: Parameters<AutoTable>[1]) => {
+    applyAutoTable(doc, options);
+    cursor = (doc.lastAutoTable?.finalY ?? cursor) + 6;
+  };
+
+  /* ---------------- header ---------------- */
   doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(...BLACK);
+  doc.text('SOLARSENSE', MARGIN, cursor + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(...GREY_TEXT);
+  doc.text('Solar roof plan', MARGIN, cursor + 12);
+
   doc.setFontSize(8);
-  doc.setTextColor(tint[0], tint[1], tint[2]);
-  doc.text(`ANTI-FRAUD QUOTE VERDICT: ${analysis.quote.status}`, MARGIN + 7, cursor + 7);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(...INK);
-  doc.text(safe(analysis.quote.headline), MARGIN + 7, cursor + 12.5);
-  doc.setFontSize(7.6);
-  doc.setTextColor(...MUTED);
   doc.text(
-    safe(
-      `Vendor ${formatKw(analysis.quote.vendorQuotedKw)} vs roof envelope ${formatKw(
-        analysis.recommendedKw,
-      )}  |  promised ${formatNumber(
-        analysis.quote.vendorPromisedMonthlyKwh,
-      )} kWh/mo vs physics ${formatNumber(analysis.quote.physicsAvgMonthlyKwh)} kWh/mo (${
-        analysis.quote.overstatementPct >= 0 ? '+' : ''
-      }${analysis.quote.overstatementPct.toFixed(1)}%)`,
-    ),
-    MARGIN + 7,
-    cursor + 17.5,
+    `Generated ${generatedAt.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })}`,
+    MARGIN + CONTENT_W,
+    cursor + 6,
+    { align: 'right' },
   );
-  cursor += 26;
+  doc.text(`Climate window ${range.start} to ${range.end}`, MARGIN + CONTENT_W, cursor + 12, { align: 'right' });
 
-  /* ---------------- KPI table ---------------- */
-  sectionTitle('Key Performance Indicators', 'Tier 1 deterministic physics - no language model involved in these figures.');
+  cursor += 16;
+  rule(CONTENT_W, BLACK, 0.5);
+  cursor += 4;
 
-  applyAutoTable(doc, {
+  /* ---------------- roof summary ---------------- */
+  sectionTitle('Roof summary');
+  keyValueBlock([
+    ['Roof name', site.name],
+    ['Location', site.city],
+    ['Centroid', `${analysis.centroid.lat.toFixed(5)}, ${analysis.centroid.lng.toFixed(5)}`],
+    ['Polygon area', `${formatNumber(analysis.polygonAreaM2, 0)} m2`],
+    ['Usable roof', `${(site.settings.usableRoofFactor * 100).toFixed(0)}% (${formatNumber(analysis.usableAreaM2, 0)} m2)`],
+    ['Recommended capacity', `${analysis.recommendedKw.toFixed(1)} kW`],
+    ['Estimated solar plates', `${formatNumber(analysis.plateCount, 0)} x ${analysis.arrayPlan.plateWatts} W`],
+    ['Annual generation', `${formatNumber(analysis.annualKwh, 0)} kWh`],
+    ['Estimated annual savings', `PKR ${formatNumber(analysis.annualSavingsPkr, 0)}`],
+    ['Electricity tariff', `PKR ${site.settings.electricityTariffPkr} per kWh`],
+    ['Neighborhood solar density', `${site.settings.solarDensity} (satellite proxy)`],
+  ]);
+
+  /* ---------------- monthly table ---------------- */
+  sectionTitle('12-month generation summary');
+  runAutoTable({
+    ...PLAIN_TABLE,
     startY: cursor,
-    margin: { left: MARGIN, right: MARGIN },
-    theme: 'grid',
-    styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.2, lineColor: [226, 232, 228], textColor: INK },
-    headStyles: { fillColor: SURFACE, textColor: [240, 244, 241], fontStyle: 'bold', fontSize: 7.6 },
-    alternateRowStyles: { fillColor: [248, 250, 249] },
-    head: [['Metric', 'Value', 'Metric', 'Value']],
-    body: [
-      [
-        'Usable PV capacity',
-        formatKw(analysis.recommendedKw, 2),
-        'Est. annual output',
-        formatKwh(analysis.annualKwh),
-      ],
-      [
-        'Usable roof area',
-        `${formatArea(analysis.usableAreaM2)} (${formatPct(site.settings.usableRoofFactor * 100, 0)})`,
-        'Est. annual savings',
-        formatPkr(analysis.annualSavingsPkr),
-      ],
-      [
-        'Est. annual bill offset',
-        formatPct(analysis.billOffsetPct),
-        'Est. simple payback',
-        `${analysis.estPaybackYears.toFixed(1)} years`,
-      ],
-      [
-        'Avg heat derating',
-        formatPct(analysis.heatDeratingPct),
-        'Avg cell temperature',
-        `${analysis.avgCellTempC.toFixed(1)} °C`,
-      ],
-      [
-        'Annual irradiation',
-        `${formatNumber(climate.annualIrradiationKwhM2)} kWh/m²`,
-        'Performance ratio',
-        formatPct(analysis.performanceRatio * 100, 0),
-      ],
-      [
-        'Electricity tariff',
-        `${site.settings.electricityTariffPkr} PKR/kWh`,
-        'System cost',
-        `${site.settings.systemCostPerWattPkr} PKR/W`,
-      ],
-    ],
-    didDrawPage: () => pageFooter(),
-  });
-  cursor = doc.lastAutoTable ? doc.lastAutoTable.finalY + 9 : cursor + 60;
-
-  /* ---------------- Monthly table ---------------- */
-  sectionTitle(
-    'Monthly Generation & Climate Profile',
-    `Irradiance from ${climate.source === 'open-meteo' ? 'Open-Meteo archive' : climate.source === 'nasa-power' ? 'NASA POWER' : 'regional climate averages'}; thermal derating applied per month.`,
-  );
-
-  applyAutoTable(doc, {
-    startY: cursor,
-    margin: { left: MARGIN, right: MARGIN },
-    theme: 'grid',
-    styles: { font: 'helvetica', fontSize: 7.4, cellPadding: 1.9, lineColor: [226, 232, 228], textColor: INK },
-    headStyles: { fillColor: SURFACE, textColor: [240, 244, 241], fontStyle: 'bold', fontSize: 7.2 },
-    alternateRowStyles: { fillColor: [248, 250, 249] },
-    head: [['Month', 'kWh/m²', 'Peak Sun h/day', 'T max °C', 'T min °C', 'Derate', 'Generation kWh', 'Savings PKR']],
-    body: analysis.monthly.map((m) => [
-      m.label,
-      m.irradiationKwhM2.toFixed(1),
-      m.peakSunHours.toFixed(2),
-      m.tMaxC.toFixed(1),
-      m.tMinC.toFixed(1),
-      formatPct((1 - m.heatDeratingFactor) * 100, 1),
-      formatNumber(m.kwh),
-      formatNumber(m.savingsPkr),
+    head: [['Month', 'kWh/m2', 'Temp max C', 'Temp min C', 'Generation kWh', 'Savings PKR']],
+    body: analysis.monthly.map((month) => [
+      month.label,
+      month.irradiationKwhM2.toFixed(1),
+      month.tMaxC.toFixed(1),
+      month.tMinC.toFixed(1),
+      formatNumber(month.kwh, 0),
+      formatNumber(month.savingsPkr, 0),
     ]),
     foot: [
       [
-        'Total',
+        'Year',
         formatNumber(climate.annualIrradiationKwhM2, 0),
-        '',
-        '',
-        '',
-        formatPct(analysis.heatDeratingPct, 1),
-        formatNumber(analysis.annualKwh),
-        formatNumber(analysis.annualSavingsPkr),
+        '-',
+        '-',
+        formatNumber(analysis.annualKwh, 0),
+        formatNumber(analysis.annualSavingsPkr, 0),
       ],
     ],
-    footStyles: { fillColor: [240, 244, 241], textColor: INK, fontStyle: 'bold', fontSize: 7.2 },
-    didDrawPage: () => pageFooter(),
+    footStyles: {
+      fontStyle: 'bold',
+      textColor: BLACK,
+      fillColor: false as const,
+      lineWidth: { top: 0.3, bottom: 0, left: 0, right: 0 },
+      lineColor: RULE,
+    },
+    columnStyles: {
+      0: { cellWidth: 24 },
+      1: { halign: 'right' },
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+    },
   });
-  cursor = doc.lastAutoTable ? doc.lastAutoTable.finalY + 9 : cursor + 80;
 
-  /* ---------------- Site allocation ---------------- */
-  sectionTitle('Roof Zoning Allocation', 'Derived from the deterministic spatial grid overlay.');
-  applyAutoTable(doc, {
+  /* ---------------- zone plan ---------------- */
+  const zoneLabels: Record<ZoneKind, string> = {
+    primary: 'Zone A - Primary plates',
+    secondary: 'Zone B - Secondary plates',
+    setback: 'Zone C - Setback and lanes',
+  };
+  const zones: ZoneKind[] = ['primary', 'secondary', 'setback'];
+  const zoneRows = zones.map((zone) => {
+    const pct =
+      zone === 'primary'
+        ? analysis.allocation.primaryPct
+        : zone === 'secondary'
+          ? analysis.allocation.secondaryPct
+          : analysis.allocation.setbackPct;
+    const area =
+      zone === 'primary'
+        ? analysis.allocation.primaryM2
+        : zone === 'secondary'
+          ? analysis.allocation.secondaryM2
+          : analysis.allocation.setbackM2;
+    const plates =
+      zone === 'primary'
+        ? analysis.arrayPlan.primaryPlates
+        : zone === 'secondary'
+          ? analysis.arrayPlan.secondaryPlates
+          : 0;
+    return [zoneLabels[zone], `${pct.toFixed(1)}%`, `${formatNumber(area, 0)} m2`, `${plates}`];
+  });
+
+  ensureSpace(52);
+  sectionTitle('Solar plate zone plan');
+  runAutoTable({
+    ...PLAIN_TABLE,
     startY: cursor,
-    margin: { left: MARGIN, right: MARGIN },
-    theme: 'grid',
-    styles: { font: 'helvetica', fontSize: 7.6, cellPadding: 2, lineColor: [226, 232, 228], textColor: INK },
-    headStyles: { fillColor: SURFACE, textColor: [240, 244, 241], fontStyle: 'bold', fontSize: 7.4 },
-    head: [['Zone', 'Share', 'Area']],
-    body: [
-      ['Optimal PV array field', formatPct(analysis.allocation.optimalPct, 1), formatArea(analysis.allocation.optimalM2)],
-      [
-        'Access / cooling setbacks',
-        formatPct(analysis.allocation.setbackPct, 1),
-        formatArea(analysis.allocation.setbackM2),
-      ],
-      ['Tank / obstacle buffer', formatPct(analysis.allocation.bufferPct, 1), formatArea(analysis.allocation.bufferM2)],
-      [
-        'Suitability score',
-        `${Math.round(analysis.radar.reduce((s, r) => s + r.score, 0) / analysis.radar.length)} / 100`,
-        analysis.radar.map((r) => `${r.metric} ${r.score}`).join(', '),
-      ],
-    ],
-    didDrawPage: () => pageFooter(),
+    head: [['Zone', 'Share', 'Roof area', 'Plates']],
+    body: zoneRows,
+    columnStyles: {
+      0: { cellWidth: 74 },
+      1: { halign: 'right', cellWidth: 26 },
+      2: { halign: 'right', cellWidth: 36 },
+      3: { halign: 'right' },
+    },
   });
-  cursor = doc.lastAutoTable ? doc.lastAutoTable.finalY + 9 : cursor + 40;
 
-  /* ---------------- AI memo ---------------- */
-  sectionTitle(
-    'AI Solar Audit Memo',
-    aiAudit
-      ? aiAudit.generatedBy === 'groq'
-        ? `Generated by Groq (${aiAudit.model}) under strict Tier 1 guardrails - figures are quoted, never recomputed.`
-        : aiAudit.note
-      : 'No AI memo generated yet - open Analytics and press "Generate AI Solar Audit".',
-  );
+  const plan = analysis.arrayPlan;
+  keyValueBlock([
+    ['Array tilt', `${plan.tiltDeg} deg`],
+    ['Array azimuth', `${plan.azimuthDeg} deg (south)`],
+    ['Row pitch', `${plan.rowPitchM.toFixed(2)} m centre to centre`],
+    ['Plate footprint', `${plan.plateW} m x ${plan.plateH} m`],
+    ['System setup', plan.systemType],
+  ]);
+  paragraph(plan.systemNote);
+  paragraph(plan.clearanceNote);
 
-  const sections = aiAudit?.sections ?? [];
-  if (sections.length === 0) {
+  /* ---------------- ai plan ---------------- */
+  if (aiPlan && aiPlan.sections.length > 0) {
+    sectionTitle('Planning notes');
+    for (const section of aiPlan.sections) {
+      ensureSpace(14);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...BLACK);
+      doc.text(safe(section.title), MARGIN, cursor);
+      cursor += 5;
+      paragraph(section.body, 9.2, 4.2);
+      cursor += 1;
+    }
     doc.setFont('helvetica', 'italic');
-    doc.setFontSize(7.8);
-    doc.setTextColor(...MUTED);
+    doc.setFontSize(7.5);
+    doc.setTextColor(...GREY_TEXT);
+    ensureSpace(6);
     doc.text(
-      safe('This report was exported before an AI memo was generated. All deterministic figures above remain authoritative.'),
+      safe(
+        aiPlan.generatedBy === 'groq'
+          ? `Prepared with ${aiPlan.model}. Figures are quoted from the deterministic model, never recomputed.`
+          : 'Deterministic planning notes. Configure VITE_GROQ_API_KEY for model-written notes.',
+      ),
       MARGIN,
       cursor,
     );
-    cursor += 8;
-  }
-  for (const section of sections) {
-    ensureSpace(14);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.4);
-    doc.setTextColor(...INK);
-    doc.text(safe(section.title), MARGIN, cursor);
-    cursor += 4.4;
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.9);
-    doc.setTextColor(60, 74, 67);
-    const paragraphs = section.body.split(/\n+/).filter((p) => p.trim().length > 0);
-    for (const paragraph of paragraphs) {
-      const lines = doc.splitTextToSize(safe(paragraph), CONTENT_W);
-      for (const line of lines) {
-        ensureSpace(6);
-        doc.text(line, MARGIN, cursor);
-        cursor += 3.7;
-      }
-      cursor += 1.2;
-    }
-    cursor += 3;
+    cursor += 6;
   }
 
-  /* ---------------- Disclaimer ---------------- */
-  ensureSpace(30);
-  cursor += 2;
-  doc.setFillColor(248, 244, 233);
-  doc.roundedRect(MARGIN, cursor, CONTENT_W, 24, 2, 2, 'F');
-  doc.setDrawColor(226, 214, 184);
-  doc.setLineWidth(0.2);
-  doc.roundedRect(MARGIN, cursor, CONTENT_W, 24, 2, 2, 'S');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
-  doc.setTextColor(150, 120, 50);
-  doc.text('ENGINEERING HONESTY DISCLAIMER', MARGIN + 4, cursor + 6);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.2);
-  doc.setTextColor(90, 84, 62);
-  const disclaimer = doc.splitTextToSize(
-    safe(
-      'Satellites do not inspect underground cables, meters, or internal transformer ratings. Neighborhood solar density is a screening proxy only; certified on-site electrical inspection is mandatory before energizing. Yield, payback and bill-offset figures are modelled estimates built from satellite irradiance, regional climate baselines and digitised roof geometry - they are not a performance guarantee.',
-    ),
-    CONTENT_W - 8,
+  /* ---------------- disclaimer ---------------- */
+  sectionTitle('Inspection disclaimer');
+  paragraph(
+    'Satellite data screens roof geometry, irradiance and air quality only. It cannot inspect internal wiring, ' +
+      'underground cables, meter capacity, inverter placement or transformer ratings. Neighborhood solar density is ' +
+      'a screening proxy. A certified on-site electrical and structural inspection is required before any installation ' +
+      'or grid application. Generation and savings figures are modelled estimates, not guarantees.',
+    9,
+    4.2,
   );
-  doc.text(disclaimer, MARGIN + 4, cursor + 10.5);
-  cursor += 30;
 
-  pageFooter();
+  /* ---------------- footers ---------------- */
+  const pageCount = doc.getNumberOfPages();
+  for (let page = 1; page <= pageCount; page += 1) {
+    doc.setPage(page);
+    doc.setDrawColor(...RULE);
+    doc.setLineWidth(0.2);
+    doc.line(MARGIN, PAGE_H - 14, PAGE_W - MARGIN, PAGE_H - 14);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...GREY_TEXT);
+    doc.text(safe(`${site.name} - Solar roof plan`), MARGIN, PAGE_H - 9);
+    doc.text(`Page ${page} of ${pageCount}`, PAGE_W - MARGIN, PAGE_H - 9, { align: 'right' });
+  }
 
-  const fileName = `SolarSense-Audit-${site.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}-${
-    generatedAt.toISOString().slice(0, 10)
-  }.pdf`;
-  doc.save(fileName);
+  const slug = site.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  doc.save(`${slug || 'solarsense'}-solar-plan.pdf`);
 }

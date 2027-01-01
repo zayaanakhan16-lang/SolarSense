@@ -29,11 +29,10 @@ export default {
           muted: '#8FA197',
           faint: '#5F7269',
         },
-        status: {
-          green: '#34D399',
-          amber: '#FBBF24',
-          red: '#F87171',
-          blue: '#60A5FA',
+        zone: {
+          a: '#D4B46A',
+          b: '#5FB39B',
+          c: '#7C8C84',
         },
       },
       fontFamily: {
