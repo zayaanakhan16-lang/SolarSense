@@ -2,7 +2,16 @@ import type { AiAuditResult, AiAuditSection, ClimateDataset, Site, SolarAnalysis
 import { QUOTE_STATUS_META } from '../engine/solarPhysics';
 
 const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+
+/**
+ * Tried in order — Groq retires models per account, so the audit degrades to another hosted model.
+ * `reasoning` models need a low reasoning budget or they spend the completion on hidden tokens and return no content.
+ */
+const GROQ_MODELS: ReadonlyArray<{ id: string; jsonMode: boolean; reasoning: boolean }> = [
+  { id: 'llama-3.3-70b-versatile', jsonMode: true, reasoning: false },
+  { id: 'openai/gpt-oss-120b', jsonMode: false, reasoning: true },
+  { id: 'openai/gpt-oss-20b', jsonMode: false, reasoning: true },
+];
 
 export interface AuditContext {
   site: Site;
@@ -110,7 +119,23 @@ function extractSections(raw: string): AiAuditSection[] {
       if (sections.length >= 2) return sections;
     }
   } catch {
-    /* not JSON — fall through to markdown parsing */
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+          sections?: Array<{ title?: string; body?: string }>;
+        };
+        if (Array.isArray(parsed.sections)) {
+          const sections = parsed.sections
+            .filter((s) => typeof s?.body === 'string' && s.body.trim().length > 0)
+            .map((s) => ({ title: (s.title ?? 'Audit Section').trim(), body: (s.body ?? '').trim() }));
+          if (sections.length >= 2) return sections;
+        }
+      } catch {
+        /* still not JSON — fall through to markdown parsing */
+      }
+    }
   }
 
   const chunks = cleaned.split(/\n(?=#{1,4}\s|\*\*[A-Z])/g);
@@ -171,64 +196,80 @@ interface GroqChatResponse {
   error?: { message?: string };
 }
 
+async function requestAudit(
+  model: { id: string; jsonMode: boolean; reasoning: boolean },
+  payload: Record<string, unknown>,
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 32000);
+  let response: Response;
+  try {
+    response = await fetch(GROQ_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${(import.meta.env.VITE_GROQ_API_KEY ?? '').trim()}`,
+      },
+      body: JSON.stringify({
+        model: model.id,
+        temperature: 0.2,
+        max_tokens: 2600,
+        top_p: 0.9,
+        ...(model.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(model.reasoning ? { reasoning_effort: 'low' } : {}),
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: `Tier 1 computed figures (authoritative, do not alter):\n${JSON.stringify(payload, null, 2)}\n\nWrite the three audit sections now as strict JSON.`,
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const data = (await response.json()) as GroqChatResponse;
+  if (!response.ok) {
+    throw new Error(data.error?.message ?? `Groq HTTP ${response.status}`);
+  }
+  const content = data.choices?.[0]?.message?.content;
+  if (!content || content.trim().length < 40) {
+    throw new Error('Groq returned an empty completion');
+  }
+  return content;
+}
+
 export async function generateSolarAudit(context: AuditContext): Promise<AiAuditResult> {
   if (!hasGroqKey()) {
     return deterministicAuditMemo(context);
   }
 
   const payload = buildTier1Payload(context);
+  const failures: string[] = [];
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 32000);
-    let response: Response;
+  for (const model of GROQ_MODELS) {
     try {
-      response = await fetch(GROQ_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${(import.meta.env.VITE_GROQ_API_KEY ?? '').trim()}`,
-        },
-        body: JSON.stringify({
-          model: GROQ_MODEL,
-          temperature: 0.2,
-          max_tokens: 1400,
-          top_p: 0.9,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: `Tier 1 computed figures (authoritative, do not alter):\n${JSON.stringify(payload, null, 2)}\n\nWrite the three audit sections now as strict JSON.`,
-            },
-          ],
-        }),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+      const content = await requestAudit(model, payload);
+      const sections = extractSections(content);
+      if (sections.length < 2) {
+        throw new Error('Groq reply was not structured as audit sections');
+      }
+      return {
+        generatedBy: 'groq',
+        model: model.id,
+        sections,
+        generatedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      failures.push(`${model.id}: ${error instanceof Error ? error.message : 'network error'}`);
     }
-
-    const data = (await response.json()) as GroqChatResponse;
-    if (!response.ok) {
-      throw new Error(data.error?.message ?? `Groq HTTP ${response.status}`);
-    }
-    const content = data.choices?.[0]?.message?.content;
-    if (!content || content.trim().length < 40) {
-      throw new Error('Groq returned an empty completion');
-    }
-
-    return {
-      generatedBy: 'groq',
-      model: GROQ_MODEL,
-      sections: extractSections(content),
-      generatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    const fallback = deterministicAuditMemo(context);
-    return {
-      ...fallback,
-      note: `Groq request failed (${error instanceof Error ? error.message : 'network error'}) — showing the deterministic Tier 1 memo instead.`,
-    };
   }
+
+  return {
+    ...deterministicAuditMemo(context),
+    note: `Groq request failed (${failures.join(' | ')}) — showing the deterministic Tier 1 memo instead.`,
+  };
 }

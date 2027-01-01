@@ -31,6 +31,13 @@ npm run preview
 | --- | --- | --- |
 | `VITE_GROQ_API_KEY` | No | Groq chat completions key. Without it the audit card renders a deterministic fallback memo. |
 
+`VITE_*` values are compiled into the client bundle, so this key is visible to anyone who loads the app. Use a
+server-side proxy before publishing a public deployment.
+
+Models are tried in order and the first usable reply wins: `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`,
+`openai/gpt-oss-20b`. Groq retires models per account, and reasoning models are called with
+`reasoning_effort: "low"` so the completion budget is not spent on hidden reasoning tokens.
+
 Everything else is keyless: ESRI World Imagery tiles, OpenStreetMap tiles, OSM Nominatim geocoding,
 Open-Meteo forecast/air-quality/archive APIs and the NASA POWER fallback.
 
