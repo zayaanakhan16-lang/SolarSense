@@ -1,6 +1,6 @@
 import * as jsPdfNamespace from 'jspdf';
 import * as autoTableNamespace from 'jspdf-autotable';
-import type { AiPlanResult, ClimateDataset, DateRange, Site, SolarAnalysis, ZoneKind } from '../types/solar';
+import type { AiPlanResult, ClimateDataset, DateRange, Site, SolarAnalysis } from '../types/solar';
 import { formatNumber } from './format';
 
 export interface AuditExportPayload {
@@ -189,12 +189,11 @@ export function exportAuditPdf({ site, analysis, climate, range, aiPlan }: Audit
     ['Centroid', `${analysis.centroid.lat.toFixed(5)}, ${analysis.centroid.lng.toFixed(5)}`],
     ['Polygon area', `${formatNumber(analysis.polygonAreaM2, 0)} m2`],
     ['Usable roof', `${(site.settings.usableRoofFactor * 100).toFixed(0)}% (${formatNumber(analysis.usableAreaM2, 0)} m2)`],
-    ['Recommended capacity', `${analysis.recommendedKw.toFixed(1)} kW`],
-    ['Estimated solar plates', `${formatNumber(analysis.plateCount, 0)} x ${analysis.arrayPlan.plateWatts} W`],
+    ['Recommended system', `${analysis.recommendedKw.toFixed(1)} kW`],
+    ['Panels to install', `${formatNumber(analysis.panelCount, 0)} x ${analysis.panelWatts} W`],
     ['Annual generation', `${formatNumber(analysis.annualKwh, 0)} kWh`],
     ['Estimated annual savings', `PKR ${formatNumber(analysis.annualSavingsPkr, 0)}`],
     ['Electricity tariff', `PKR ${site.settings.electricityTariffPkr} per kWh`],
-    ['Neighborhood solar density', `${site.settings.solarDensity} (satellite proxy)`],
   ]);
 
   /* ---------------- monthly table ---------------- */
@@ -238,58 +237,27 @@ export function exportAuditPdf({ site, analysis, climate, range, aiPlan }: Audit
     },
   });
 
-  /* ---------------- zone plan ---------------- */
-  const zoneLabels: Record<ZoneKind, string> = {
-    primary: 'Zone A - Primary plates',
-    secondary: 'Zone B - Secondary plates',
-    setback: 'Zone C - Setback and lanes',
-  };
-  const zones: ZoneKind[] = ['primary', 'secondary', 'setback'];
-  const zoneRows = zones.map((zone) => {
-    const pct =
-      zone === 'primary'
-        ? analysis.allocation.primaryPct
-        : zone === 'secondary'
-          ? analysis.allocation.secondaryPct
-          : analysis.allocation.setbackPct;
-    const area =
-      zone === 'primary'
-        ? analysis.allocation.primaryM2
-        : zone === 'secondary'
-          ? analysis.allocation.secondaryM2
-          : analysis.allocation.setbackM2;
-    const plates =
-      zone === 'primary'
-        ? analysis.arrayPlan.primaryPlates
-        : zone === 'secondary'
-          ? analysis.arrayPlan.secondaryPlates
-          : 0;
-    return [zoneLabels[zone], `${pct.toFixed(1)}%`, `${formatNumber(area, 0)} m2`, `${plates}`];
-  });
-
-  ensureSpace(52);
-  sectionTitle('Solar plate zone plan');
+  /* ---------------- panel plan ---------------- */
+  const plan = analysis.plan;
+  sectionTitle('Panel plan');
   runAutoTable({
     ...PLAIN_TABLE,
     startY: cursor,
-    head: [['Zone', 'Share', 'Roof area', 'Plates']],
-    body: zoneRows,
+    head: [['Item', 'Value']],
+    body: [
+      ['Panels', `${formatNumber(plan.panelCount, 0)} panels of ${plan.panelWatts} W`],
+      ['Panel size', `${plan.panelW} m x ${plan.panelH} m (${plan.panelAreaM2.toFixed(2)} m2 each)`],
+      ['Roof covered by panels', `${formatNumber(plan.panelsAreaM2, 0)} m2`],
+      ['Left for walkways and tanks', `${formatNumber(plan.clearanceAreaM2, 0)} m2`],
+      ['Tilt and direction', `${plan.tiltDeg} deg, facing south (${plan.azimuthDeg} deg)`],
+      ['Row spacing', `${plan.rowPitchM.toFixed(2)} m centre to centre`],
+      ['System setup', plan.systemType],
+    ],
     columnStyles: {
-      0: { cellWidth: 74 },
-      1: { halign: 'right', cellWidth: 26 },
-      2: { halign: 'right', cellWidth: 36 },
-      3: { halign: 'right' },
+      0: { cellWidth: 66 },
+      1: { halign: 'left' },
     },
   });
-
-  const plan = analysis.arrayPlan;
-  keyValueBlock([
-    ['Array tilt', `${plan.tiltDeg} deg`],
-    ['Array azimuth', `${plan.azimuthDeg} deg (south)`],
-    ['Row pitch', `${plan.rowPitchM.toFixed(2)} m centre to centre`],
-    ['Plate footprint', `${plan.plateW} m x ${plan.plateH} m`],
-    ['System setup', plan.systemType],
-  ]);
   paragraph(plan.systemNote);
   paragraph(plan.clearanceNote);
 
@@ -325,10 +293,10 @@ export function exportAuditPdf({ site, analysis, climate, range, aiPlan }: Audit
   /* ---------------- disclaimer ---------------- */
   sectionTitle('Inspection disclaimer');
   paragraph(
-    'Satellite data screens roof geometry, irradiance and air quality only. It cannot inspect internal wiring, ' +
-      'underground cables, meter capacity, inverter placement or transformer ratings. Neighborhood solar density is ' +
-      'a screening proxy. A certified on-site electrical and structural inspection is required before any installation ' +
-      'or grid application. Generation and savings figures are modelled estimates, not guarantees.',
+    'This plan comes from the roof outline on satellite imagery plus open climate data. It cannot see shading from ' +
+      'nearby buildings or trees, roof condition, wiring, inverter placement, meter capacity or grid connection limits. ' +
+      'An on-site check by a qualified installer is required before any installation or net-metering application. ' +
+      'Generation and savings are modelled estimates, not guarantees.',
     9,
     4.2,
   );

@@ -1,10 +1,7 @@
-/** Core domain types for SolarSense — roof screening and solar plate planning. */
+/** Core domain types for SolarSense — rooftop solar planning in plain language. */
 
-export type SolarDensity = 'Low' | 'Medium' | 'High';
 export type ViewMode = 'map' | 'analytics';
 export type BasemapLayer = 'satellite' | 'street';
-/** Zone A = primary plates, Zone B = secondary / angled plates, Zone C = setback & service. */
-export type ZoneKind = 'primary' | 'secondary' | 'setback';
 export type ClimateSource = 'open-meteo' | 'nasa-power' | 'regional-average';
 export type SortMode = 'name' | 'area' | 'kw';
 export type SiteFilter = 'all' | 'large' | 'small';
@@ -15,13 +12,11 @@ export interface LatLng {
 }
 
 export interface SiteSettings {
-  /** 0.40 – 0.85 share of gross roof area that can actually hold plates. */
+  /** 0.40 – 0.85 share of the roof that can actually hold panels. */
   usableRoofFactor: number;
-  /** PKR per kWh, used to value generation. */
+  /** PKR per kWh, used to value the generation. */
   electricityTariffPkr: number;
-  /** Feeder-level solar saturation proxy — screening only. */
-  solarDensity: SolarDensity;
-  /** Nameplate wattage of one module, used for the plate count. */
+  /** Nameplate wattage of one panel: 500, 550 or 600 W. */
   panelWatts: number;
 }
 
@@ -29,7 +24,7 @@ export interface Site {
   id: string;
   name: string;
   city: string;
-  /** Closed-independent ring of roof vertices, {lat,lng}. */
+  /** Roof outline, {lat,lng} ring. */
   polygon: LatLng[];
   settings: SiteSettings;
   createdAt: string;
@@ -88,25 +83,20 @@ export interface MonthlyGeneration {
   season: SeasonBand;
 }
 
-export interface ZoneAllocation {
-  primaryPct: number;
-  secondaryPct: number;
-  setbackPct: number;
-  primaryM2: number;
-  secondaryM2: number;
-  setbackM2: number;
-}
-
-/** Deterministic mounting guidance derived from latitude, plate geometry and heat load. */
-export interface ArrayPlan {
+/** Simple, practical guidance for the roof owner. */
+export interface PanelPlan {
+  panelWatts: number;
+  panelCount: number;
+  panelW: number;
+  panelH: number;
+  panelAreaM2: number;
+  /** Area used by the panels themselves, m². */
+  panelsAreaM2: number;
+  /** Roof left for walkways, tanks, parapets and shading gaps, m². */
+  clearanceAreaM2: number;
   tiltDeg: number;
   azimuthDeg: number;
   rowPitchM: number;
-  plateWatts: number;
-  plateW: number;
-  plateH: number;
-  primaryPlates: number;
-  secondaryPlates: number;
   systemType: string;
   systemNote: string;
   clearanceNote: string;
@@ -115,44 +105,32 @@ export interface ArrayPlan {
 export interface SolarAnalysis {
   polygonAreaM2: number;
   usableAreaM2: number;
+  panelCount: number;
+  panelWatts: number;
   recommendedKw: number;
-  plateCount: number;
   performanceRatio: number;
   avgCellTempC: number;
-  heatDeratingFactor: number;
   heatDeratingPct: number;
   annualKwh: number;
   annualSavingsPkr: number;
   avgMonthlyKwh: number;
   avgMonthlySavingsPkr: number;
   monthly: MonthlyGeneration[];
-  allocation: ZoneAllocation;
-  arrayPlan: ArrayPlan;
+  plan: PanelPlan;
   centroid: { lat: number; lng: number };
   bbox: [number, number, number, number];
 }
 
-export interface GridCell {
+/** One panel footprint drawn on the map. */
+export interface PanelBox {
   id: string;
-  kind: ZoneKind;
-  /** Map ring in [lat, lng] order; converted to GeoJSON [lng, lat] at render time. */
   ring: Array<[number, number]>;
   center: { lat: number; lng: number };
 }
 
-/** A single module footprint placed inside the roof polygon. */
-export interface SolarPlate {
-  id: string;
-  zone: Extract<ZoneKind, 'primary' | 'secondary'>;
-  ring: Array<[number, number]>;
-  center: { lat: number; lng: number };
-}
-
-export interface RoofLayout {
-  cells: GridCell[];
-  totals: Record<ZoneKind, number>;
-  plates: SolarPlate[];
-  plateTotals: { primary: number; secondary: number };
+export interface PanelLayout {
+  panels: PanelBox[];
+  count: number;
 }
 
 export interface AiPlanSection {

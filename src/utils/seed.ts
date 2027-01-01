@@ -9,28 +9,27 @@ export const PRESET_REGIONS: PresetRegion[] = [
 export const DEFAULT_SETTINGS: SiteSettings = {
   usableRoofFactor: 0.65,
   electricityTariffPkr: 55,
-  solarDensity: 'Medium',
-  panelWatts: 585,
+  panelWatts: 550,
 };
 
-/** Clifton commercial rooftop, Karachi. */
-const KARACHI_CLIFTON_POLYGON = [
-  { lat: 24.814862, lng: 67.031884 },
-  { lat: 24.814858, lng: 67.032121 },
-  { lat: 24.815021, lng: 67.032127 },
-  { lat: 24.815018, lng: 67.032009 },
-  { lat: 24.815139, lng: 67.032011 },
-  { lat: 24.815143, lng: 67.031881 },
+/** Abid Arcade, Karachi — a real OSM building footprint with a large flat roof. */
+const ABID_ARCADE_POLYGON = [
+  { lat: 24.8213736, lng: 67.0462689 },
+  { lat: 24.8213806, lng: 67.0462843 },
+  { lat: 24.8211289, lng: 67.0464045 },
+  { lat: 24.821052, lng: 67.0463151 },
+  { lat: 24.8210464, lng: 67.0461826 },
+  { lat: 24.8213313, lng: 67.0460949 },
 ];
 
 export function createSeedSites(): Site[] {
   const now = new Date().toISOString();
   return [
     {
-      id: 'site-clifton-roof-a',
-      name: 'Clifton Roof Block A',
+      id: 'site-abid-arcade',
+      name: 'Abid Arcade roof',
       city: 'Karachi, Sindh',
-      polygon: KARACHI_CLIFTON_POLYGON,
+      polygon: ABID_ARCADE_POLYGON,
       settings: { ...DEFAULT_SETTINGS },
       createdAt: now,
       updatedAt: now,
@@ -42,7 +41,7 @@ export function createSiteFromPolygon(polygon: Site['polygon'], index: number): 
   const now = new Date().toISOString();
   return {
     id: `site-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name: `Roof Site ${index}`,
+    name: `Roof ${index}`,
     city: 'Karachi, Sindh',
     polygon,
     settings: { ...DEFAULT_SETTINGS },

@@ -10,39 +10,27 @@ import type {
   Point,
   Polygon as GeoPolygon,
 } from 'geojson';
-import {
-  Building2,
-  Check,
-  Crosshair,
-  Grid2x2,
-  Layers,
-  Loader2,
-  MapPinned,
-  Minus,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-react';
-import type { BasemapLayer, LatLng, RoofLayout, Site, SolarAnalysis, ZoneKind } from '../types/solar';
-import { ZONE_META } from '../engine/solarPhysics';
+import { Check, Crosshair, Layers, Loader2, MapPinned, Minus, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import type { BasemapLayer, LatLng, PanelLayout, Site, SolarAnalysis, ViewMode } from '../types/solar';
+import { PANEL_COLOUR } from '../engine/solarPhysics';
 import { PRESET_REGIONS } from '../utils/seed';
 import { geocodeSearch } from '../services/climateApi';
-import { formatKw, formatNumber } from '../utils/format';
+import { ViewSwitcher } from './ViewSwitcher';
 
 interface MapWorkspaceProps {
   sites: Site[];
   activeSiteId: string | null;
   analyses: Record<string, SolarAnalysis>;
-  layout: RoofLayout | null;
-  showLayout: boolean;
+  layout: PanelLayout | null;
+  showPanels: boolean;
   basemap: BasemapLayer;
   drawing: boolean;
   draft: LatLng[];
   focusSignal: number;
+  view: ViewMode;
+  onViewChange: (view: ViewMode) => void;
   onSelectSite: (id: string) => void;
-  onToggleLayout: () => void;
+  onTogglePanels: () => void;
   onBasemapChange: (basemap: BasemapLayer) => void;
   onToggleDrawing: () => void;
   onAddDraftPoint: (point: LatLng) => void;
@@ -58,11 +46,9 @@ const ESRI_REFERENCE =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 const OSM_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
-const DEFAULT_CENTER: [number, number] = [67.032, 24.815];
-const DEFAULT_ZOOM = 17.6;
+const DEFAULT_CENTER: [number, number] = [67.0462, 24.8212];
+const DEFAULT_ZOOM = 18.2;
 const MIN_VERTEX_GAP_M = 1.5;
-const PLATE_ZONES: Array<'primary' | 'secondary'> = ['primary', 'secondary'];
-const ZONE_ORDER: ZoneKind[] = ['primary', 'secondary', 'setback'];
 
 function emptyCollection<T extends Geometry>(): FeatureCollection<T> {
   return { type: 'FeatureCollection', features: [] };
@@ -70,9 +56,7 @@ function emptyCollection<T extends Geometry>(): FeatureCollection<T> {
 
 interface MapData {
   roofs: FeatureCollection<GeoPolygon>;
-  centroid: FeatureCollection<Point>;
-  zones: Record<ZoneKind, FeatureCollection<GeoPolygon>>;
-  plates: Record<'primary' | 'secondary', FeatureCollection<GeoPolygon>>;
+  panels: FeatureCollection<GeoPolygon>;
   draftLine: FeatureCollection<LineString>;
   draftPoints: FeatureCollection<Point>;
 }
@@ -142,7 +126,6 @@ function ringToCoordinates(ring: LatLng[]): number[][] {
   return closed;
 }
 
-/** Metres between two coordinates; good enough to reject duplicate vertices. */
 function metresBetween(a: LatLng, b: LatLng): number {
   const dLat = (a.lat - b.lat) * 111_320;
   const dLng = (a.lng - b.lng) * 111_320 * Math.cos((a.lat * Math.PI) / 180);
@@ -188,13 +171,15 @@ export function MapWorkspace({
   activeSiteId,
   analyses,
   layout,
-  showLayout,
+  showPanels,
   basemap,
   drawing,
   draft,
   focusSignal,
+  view,
+  onViewChange,
   onSelectSite,
-  onToggleLayout,
+  onTogglePanels,
   onBasemapChange,
   onToggleDrawing,
   onAddDraftPoint,
@@ -211,57 +196,24 @@ export function MapWorkspace({
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<Array<{ displayName: string; lat: number; lng: number; type: string }>>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [showLabels, setShowLabels] = useState(true);
+  const [showLabels, setShowLabels] = useState(false);
 
   const activeSite = sites.find((site) => site.id === activeSiteId) ?? null;
   const activeAnalysis = activeSite ? analyses[activeSite.id] : undefined;
   const activeBounds = activeAnalysis?.bbox ?? null;
 
-  /* ---------------- GeoJSON data ---------------- */
-
   const data = useMemo<MapData>(() => {
-    const zones: MapData['zones'] = {
-      primary: emptyCollection<GeoPolygon>(),
-      secondary: emptyCollection<GeoPolygon>(),
-      setback: emptyCollection<GeoPolygon>(),
-    };
-    const plates: MapData['plates'] = {
-      primary: emptyCollection<GeoPolygon>(),
-      secondary: emptyCollection<GeoPolygon>(),
-    };
-
-    if (layout) {
-      ZONE_ORDER.forEach((kind) => {
-        zones[kind] = {
-          type: 'FeatureCollection',
-          features: layout.cells
-            .filter((cell) => cell.kind === kind)
-            .map<Feature<GeoPolygon>>((cell) => ({
-              type: 'Feature',
-              properties: { kind },
-              geometry: {
-                type: 'Polygon',
-                coordinates: [ringToCoordinates(cell.ring.map(([lat, lng]) => ({ lat, lng })))],
-              },
-            })),
-        };
-      });
-      PLATE_ZONES.forEach((zone) => {
-        plates[zone] = {
-          type: 'FeatureCollection',
-          features: layout.plates
-            .filter((plate) => plate.zone === zone)
-            .map<Feature<GeoPolygon>>((plate) => ({
-              type: 'Feature',
-              properties: { zone },
-              geometry: {
-                type: 'Polygon',
-                coordinates: [ringToCoordinates(plate.ring.map(([lat, lng]) => ({ lat, lng })))],
-              },
-            })),
-        };
-      });
-    }
+    const panelFeatures: Array<Feature<GeoPolygon>> = showPanels
+      ? (layout?.panels ?? []).map((panel) => {
+          const ring = panel.ring.map(([lat, lng]) => [lng, lat]);
+          if (ring.length > 0) ring.push([ring[0][0], ring[0][1]]);
+          return {
+            type: 'Feature' as const,
+            properties: { id: panel.id },
+            geometry: { type: 'Polygon' as const, coordinates: [ring] },
+          };
+        })
+      : [];
 
     return {
       roofs: {
@@ -272,24 +224,7 @@ export function MapWorkspace({
           geometry: { type: 'Polygon', coordinates: [ringToCoordinates(site.polygon)] },
         })),
       },
-      centroid:
-        activeAnalysis && activeSite
-          ? {
-              type: 'FeatureCollection',
-              features: [
-                {
-                  type: 'Feature',
-                  properties: {},
-                  geometry: {
-                    type: 'Point',
-                    coordinates: [activeAnalysis.centroid.lng, activeAnalysis.centroid.lat],
-                  },
-                },
-              ],
-            }
-          : emptyCollection<Point>(),
-      zones,
-      plates,
+      panels: { type: 'FeatureCollection', features: panelFeatures },
       draftLine:
         draft.length > 1
           ? {
@@ -312,7 +247,7 @@ export function MapWorkspace({
         })),
       },
     };
-  }, [sites, activeSiteId, layout, activeAnalysis, activeSite, draft]);
+  }, [sites, activeSiteId, layout, showPanels, draft]);
 
   const dataRef = useRef<MapData>(data);
   dataRef.current = data;
@@ -326,8 +261,6 @@ export function MapWorkspace({
   const lastPointRef = useRef<LatLng | null>(null);
   lastPointRef.current = draft.length > 0 ? draft[draft.length - 1] : null;
 
-  /* ---------------- layer plumbing ---------------- */
-
   const syncData = useCallback((instance: MapLibreMap) => {
     const current = dataRef.current;
     const push = (id: string, collection: FeatureCollection) => {
@@ -335,24 +268,19 @@ export function MapWorkspace({
       if (source) source.setData(collection);
     };
     push('roofs', current.roofs);
-    push('roof-centroid', current.centroid);
-    ZONE_ORDER.forEach((kind) => push(`zones-${kind}`, current.zones[kind]));
-    PLATE_ZONES.forEach((zone) => push(`plates-${zone}`, current.plates[zone]));
+    push('panels', current.panels);
     push('draft-line', current.draftLine);
     push('draft-points', current.draftPoints);
   }, []);
 
   const addLayers = useCallback((instance: MapLibreMap) => {
     const current = dataRef.current;
-
     const addSource = (id: string, collection: FeatureCollection) => {
       if (!instance.getSource(id)) instance.addSource(id, { type: 'geojson', data: collection });
     };
 
     addSource('roofs', current.roofs);
-    addSource('roof-centroid', current.centroid);
-    ZONE_ORDER.forEach((kind) => addSource(`zones-${kind}`, current.zones[kind]));
-    PLATE_ZONES.forEach((zone) => addSource(`plates-${zone}`, current.plates[zone]));
+    addSource('panels', current.panels);
     addSource('draft-line', current.draftLine);
     addSource('draft-points', current.draftPoints);
 
@@ -362,46 +290,29 @@ export function MapWorkspace({
         type: 'fill',
         source: 'roofs',
         paint: {
-          'fill-color': '#D4B46A',
-          'fill-opacity': ['case', ['==', ['get', 'active'], true], 0.08, 0.02],
+          'fill-color': PANEL_COLOUR,
+          'fill-opacity': ['case', ['==', ['get', 'active'], true], 0.07, 0.02],
         },
       });
     }
 
-    ZONE_ORDER.forEach((kind) => {
-      const id = `zones-${kind}`;
-      if (instance.getLayer(id)) return;
+    if (!instance.getLayer('panels-fill')) {
       instance.addLayer({
-        id,
+        id: 'panels-fill',
         type: 'fill',
-        source: id,
-        paint: {
-          'fill-color': ZONE_META[kind].hex,
-          'fill-opacity': kind === 'setback' ? 0.24 : kind === 'secondary' ? 0.26 : 0.22,
-        },
+        source: 'panels',
+        paint: { 'fill-color': PANEL_COLOUR, 'fill-opacity': 0.82 },
       });
-    });
+    }
 
-    PLATE_ZONES.forEach((zone) => {
-      const fillId = `plates-${zone}`;
-      if (!instance.getLayer(fillId)) {
-        instance.addLayer({
-          id: fillId,
-          type: 'fill',
-          source: fillId,
-          paint: { 'fill-color': ZONE_META[zone].hex, 'fill-opacity': zone === 'primary' ? 0.82 : 0.86 },
-        });
-      }
-      const lineId = `plates-${zone}-line`;
-      if (!instance.getLayer(lineId)) {
-        instance.addLayer({
-          id: lineId,
-          type: 'line',
-          source: fillId,
-          paint: { 'line-color': '#0E1713', 'line-width': 0.6, 'line-opacity': 0.55 },
-        });
-      }
-    });
+    if (!instance.getLayer('panels-line')) {
+      instance.addLayer({
+        id: 'panels-line',
+        type: 'line',
+        source: 'panels',
+        paint: { 'line-color': '#0E1713', 'line-width': 0.6, 'line-opacity': 0.5 },
+      });
+    }
 
     if (!instance.getLayer('roofs-line')) {
       instance.addLayer({
@@ -409,24 +320,10 @@ export function MapWorkspace({
         type: 'line',
         source: 'roofs',
         paint: {
-          'line-color': ['case', ['==', ['get', 'active'], true], '#D4B46A', '#8FA197'],
+          'line-color': ['case', ['==', ['get', 'active'], true], PANEL_COLOUR, '#8FA197'],
           'line-width': ['case', ['==', ['get', 'active'], true], 2, 1.1],
-          'line-opacity': ['case', ['==', ['get', 'active'], true], 1, 0.65],
+          'line-opacity': ['case', ['==', ['get', 'active'], true], 1, 0.6],
           'line-dasharray': ['case', ['==', ['get', 'active'], true], ['literal', [1, 0]], ['literal', [4, 3]]],
-        },
-      });
-    }
-
-    if (!instance.getLayer('roof-centroid')) {
-      instance.addLayer({
-        id: 'roof-centroid',
-        type: 'circle',
-        source: 'roof-centroid',
-        paint: {
-          'circle-radius': 4,
-          'circle-color': '#F8FAF8',
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#0E1713',
         },
       });
     }
@@ -436,7 +333,7 @@ export function MapWorkspace({
         id: 'draft-line',
         type: 'line',
         source: 'draft-line',
-        paint: { 'line-color': '#D4B46A', 'line-width': 2, 'line-dasharray': [1.6, 1.2] },
+        paint: { 'line-color': PANEL_COLOUR, 'line-width': 2, 'line-dasharray': [1.6, 1.2] },
       });
     }
 
@@ -447,15 +344,13 @@ export function MapWorkspace({
         source: 'draft-points',
         paint: {
           'circle-radius': ['case', ['==', ['get', 'index'], 0], 6, 4],
-          'circle-color': ['case', ['==', ['get', 'index'], 0], '#F8FAF8', '#D4B46A'],
+          'circle-color': ['case', ['==', ['get', 'index'], 0], '#F8FAF8', PANEL_COLOUR],
           'circle-stroke-width': 1.5,
           'circle-stroke-color': '#0E1713',
         },
       });
     }
   }, []);
-
-  /* ---------------- map lifecycle ---------------- */
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return undefined;
@@ -466,7 +361,6 @@ export function MapWorkspace({
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
       minZoom: 2,
-      // ESRI imagery stops at z19; capping here keeps every tile native instead of overzoomed.
       maxZoom: 19,
       dragRotate: false,
       pitchWithRotate: false,
@@ -516,7 +410,6 @@ export function MapWorkspace({
       instance.remove();
       mapRef.current = null;
     };
-    // The map is created once; style and data changes are reconciled by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -563,9 +456,8 @@ export function MapWorkspace({
         [minLng, minLat],
         [maxLng, maxLat],
       ],
-      { padding: { top: 120, bottom: 140, left: 170, right: 150 }, duration: 900, maxZoom: 19 },
+      { padding: { top: 90, bottom: 90, left: 110, right: 80 }, duration: 900, maxZoom: 19 },
     );
-    // Re-frame only when the parent raises the focus signal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusSignal]);
 
@@ -579,7 +471,7 @@ export function MapWorkspace({
       setResults(found);
       if (found.length === 0) setSearchError('No matching place found.');
     } catch {
-      setSearchError('Search is unavailable — use the preset jumps.');
+      setSearchError('Search is unavailable — use the city shortcuts.');
       setResults([]);
     } finally {
       setSearching(false);
@@ -593,11 +485,11 @@ export function MapWorkspace({
   }, []);
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-forest">
+    <div className="relative h-full w-full overflow-hidden">
       <div ref={containerRef} className="absolute inset-0 h-full w-full" aria-label="Roof map" />
 
       <div className="pointer-events-none absolute inset-0 z-10">
-        <div className="pointer-events-auto absolute left-5 top-5 w-[268px]">
+        <div className="pointer-events-auto absolute left-4 top-4 w-[262px]">
           <div className="overflow-hidden rounded-2xl border border-hairline bg-surface/95 shadow-card backdrop-blur-md">
             <form
               onSubmit={(event) => {
@@ -610,8 +502,8 @@ export function MapWorkspace({
               <input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search a place or address"
-                aria-label="Search a place or address"
+                placeholder="Search location..."
+                aria-label="Search location"
                 className="min-w-0 flex-1 bg-transparent text-[12px] text-ink placeholder:text-ink-faint outline-none"
               />
               <button
@@ -636,7 +528,7 @@ export function MapWorkspace({
               ))}
             </div>
             {(results.length > 0 || searchError) && (
-              <div className="max-h-[232px] overflow-y-auto border-t border-hairline p-1.5">
+              <div className="max-h-[220px] overflow-y-auto border-t border-hairline p-1.5">
                 {searchError && <p className="px-2.5 py-2 text-[11px] text-ink-muted">{searchError}</p>}
                 {results.map((result) => (
                   <button
@@ -654,28 +546,20 @@ export function MapWorkspace({
           </div>
         </div>
 
-        <div className="pointer-events-auto absolute left-5 top-[150px] flex flex-col items-center gap-1 rounded-2xl border border-hairline bg-surface/95 p-1.5 shadow-card backdrop-blur-md">
-          <ToolButton
-            label="Layers"
-            icon={Layers}
-            active={layersOpen}
-            onClick={() => setLayersOpen((prev) => !prev)}
-          />
+        <div className="pointer-events-auto absolute left-1/2 top-4 -translate-x-1/2">
+          <ViewSwitcher view={view} onChange={onViewChange} />
+        </div>
+
+        <div className="pointer-events-auto absolute left-4 top-[132px] flex flex-col items-center gap-1 rounded-2xl border border-hairline bg-surface/95 p-1.5 shadow-card backdrop-blur-md">
+          <ToolButton label="Layers" icon={Layers} active={layersOpen} onClick={() => setLayersOpen((prev) => !prev)} />
           <ToolButton label="Zoom in" icon={Plus} onClick={() => mapRef.current?.zoomIn()} />
           <ToolButton label="Zoom out" icon={Minus} onClick={() => mapRef.current?.zoomOut()} />
           <div className="my-1 h-px w-6 bg-hairline" />
           <ToolButton
-            label={drawing ? 'Cancel drawing' : 'Draw roof polygon'}
+            label={drawing ? 'Cancel drawing' : 'Draw roof'}
             icon={drawing ? X : Pencil}
             active={drawing}
             onClick={onToggleDrawing}
-          />
-          <ToolButton
-            label={showLayout ? 'Hide roof zones' : 'Show roof zones'}
-            icon={Grid2x2}
-            active={showLayout}
-            onClick={onToggleLayout}
-            disabled={!layout}
           />
           <ToolButton label="Delete roof" icon={Trash2} onClick={onDeleteSite} disabled={!activeSite} />
           <div className="my-1 h-px w-6 bg-hairline" />
@@ -683,7 +567,7 @@ export function MapWorkspace({
         </div>
 
         {layersOpen && (
-          <div className="pointer-events-auto absolute left-[74px] top-[150px] w-[212px] animate-scale-in rounded-xl border border-hairline bg-surface p-2.5 shadow-card">
+          <div className="pointer-events-auto absolute left-[68px] top-[132px] w-[206px] animate-scale-in rounded-xl border border-hairline bg-surface p-2.5 shadow-card">
             <p className="mb-2 px-1 text-[10px] uppercase tracking-[0.12em] text-ink-faint">Basemap</p>
             {[
               { id: 'satellite' as BasemapLayer, label: 'Satellite (Esri)' },
@@ -704,13 +588,16 @@ export function MapWorkspace({
             <div className="my-1.5 h-px bg-hairline" />
             <button
               type="button"
-              onClick={onToggleLayout}
+              onClick={onTogglePanels}
               className={`mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition-colors duration-150 ${
-                showLayout ? 'text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+                showPanels ? 'text-solar' : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
               }`}
             >
-              Roof zones &amp; plates
-              {showLayout && <Check size={11} strokeWidth={2.4} />}
+              <span className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-[3px]" style={{ backgroundColor: PANEL_COLOUR }} />
+                Panels
+              </span>
+              {showPanels && <Check size={11} strokeWidth={2.4} />}
             </button>
             <button
               type="button"
@@ -726,13 +613,13 @@ export function MapWorkspace({
         )}
 
         {drawing && (
-          <div className="pointer-events-auto absolute left-1/2 top-5 -translate-x-1/2 animate-fade-in">
+          <div className="pointer-events-auto absolute left-1/2 top-16 -translate-x-1/2 animate-fade-in">
             <div className="flex items-center gap-3 rounded-full border border-hairline bg-surface/95 py-1.5 pl-4 pr-1.5 shadow-card backdrop-blur-md">
               <Pencil size={13} className="text-solar" strokeWidth={1.9} />
               <span className="text-[11.5px] text-ink-muted">
-                Click to add corners
+                Click the roof corners
                 <span className="mx-1.5 text-ink-faint">·</span>
-                double-click to close
+                double-click to finish
               </span>
               <span className="rounded-full bg-forest px-2 py-0.5 font-mono text-[10.5px] text-solar">
                 {draft.length} pt
@@ -753,35 +640,6 @@ export function MapWorkspace({
               >
                 <X size={13} strokeWidth={2.2} />
               </button>
-            </div>
-          </div>
-        )}
-
-        {showLayout && layout && !drawing && (
-          <div className="pointer-events-auto absolute bottom-5 left-5 w-[190px] rounded-xl border border-hairline bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur-md">
-            <p className="mb-1.5 text-[10px] uppercase tracking-[0.12em] text-ink-faint">Roof zones</p>
-            {ZONE_ORDER.map((kind) => (
-              <div key={kind} className="flex items-center gap-2 py-[3px]">
-                <span
-                  className={`h-2.5 w-2.5 shrink-0 rounded-[3px] ${
-                    kind === 'setback' ? 'border border-[#7C9A8A]' : ''
-                  }`}
-                  style={{ backgroundColor: ZONE_META[kind].hex }}
-                />
-                <span className="whitespace-nowrap text-[11px] text-ink-muted">{ZONE_META[kind].label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {activeSite && activeAnalysis && !drawing && (
-          <div className="pointer-events-auto absolute right-5 top-5 flex items-center gap-2.5 rounded-xl border border-hairline bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur-md">
-            <Building2 size={14} className="text-solar" strokeWidth={1.8} />
-            <div className="leading-tight">
-              <p className="max-w-[220px] truncate text-[11.5px] font-medium text-ink">{activeSite.name}</p>
-              <p className="mt-0.5 font-mono text-[10.5px] text-ink-faint">
-                {formatKw(activeAnalysis.recommendedKw)} · {formatNumber(activeAnalysis.plateCount, 0)} plates
-              </p>
             </div>
           </div>
         )}

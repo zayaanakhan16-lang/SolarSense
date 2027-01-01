@@ -29,11 +29,6 @@ export default {
           muted: '#8FA197',
           faint: '#5F7269',
         },
-        zone: {
-          a: '#D4B46A',
-          b: '#4F9E86',
-          c: '#26362E',
-        },
       },
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],

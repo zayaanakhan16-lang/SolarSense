@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowUpDown, Filter, MapPin, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type { LatLng, Site, SiteFilter, SolarAnalysis, SortMode } from '../types/solar';
-import { formatArea, formatKw } from '../utils/format';
+import { formatArea, formatKw, formatNumber } from '../utils/format';
 
 interface SiteSidebarProps {
   sites: Site[];
@@ -31,8 +31,8 @@ const SORTS: Array<{ id: SortMode; label: string }> = [
   { id: 'kw', label: 'kW' },
 ];
 
-/** Normalises a roof ring into a compact 44x34 SVG outline thumbnail. */
-function thumbnailPath(polygon: LatLng[], width = 44, height = 34, pad = 4): string {
+/** Normalises a roof ring into a compact SVG outline thumbnail. */
+export function thumbnailPath(polygon: LatLng[], width = 44, height = 34, pad = 4): string {
   if (polygon.length < 3) return '';
   const lats = polygon.map((p) => p.lat);
   const lngs = polygon.map((p) => p.lng);
@@ -83,9 +83,7 @@ function SiteCard({
         }
       }}
       className={`group cursor-pointer rounded-xl border px-3.5 py-3 transition-colors duration-200 ${
-        active
-          ? 'border-solar/70 bg-surface'
-          : 'border-hairline bg-surface/70 hover:border-hairline hover:bg-surface'
+        active ? 'border-solar/70 bg-surface' : 'border-hairline bg-surface/60 hover:border-hairline-bright hover:bg-surface'
       }`}
     >
       <div className="flex items-start gap-3">
@@ -135,8 +133,10 @@ function SiteCard({
             {site.city}
           </p>
 
-          <p className="mt-1 flex items-baseline gap-1.5 text-[11.5px] text-ink-muted">
+          <p className="mt-1 flex items-baseline gap-1.5 whitespace-nowrap text-[10.5px] text-ink-muted">
             <span className="font-mono text-solar">{analysis ? formatKw(analysis.recommendedKw) : '— kW'}</span>
+            <span className="text-ink-faint">·</span>
+            <span className="font-mono">{analysis ? `${formatNumber(analysis.panelCount, 0)} panels` : '— panels'}</span>
             <span className="text-ink-faint">·</span>
             <span className="font-mono">{analysis ? formatArea(analysis.polygonAreaM2) : '— m²'}</span>
           </p>
@@ -184,10 +184,10 @@ export function SiteSidebar({
   }, [sites, analyses, filter, sort, search]);
 
   return (
-    <aside className="flex h-full w-[318px] shrink-0 flex-col border-l border-hairline bg-forest">
+    <aside className="flex h-full w-[306px] shrink-0 flex-col border-l border-hairline bg-forest">
       <div className="px-5 pb-4 pt-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-[13.5px] font-semibold text-ink">Site List</h2>
+          <h2 className="text-[15px] font-semibold text-ink">Roofs</h2>
           <button
             type="button"
             onClick={onStartDrawing}
@@ -208,6 +208,7 @@ export function SiteSidebar({
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Search roofs..."
+            aria-label="Search roofs"
             className="w-full rounded-xl border border-hairline bg-surface py-2 pl-9 pr-8 text-[12px] text-ink outline-none transition-colors duration-200 placeholder:text-ink-faint focus:border-solar/50"
           />
           {search.length > 0 && (
@@ -232,9 +233,7 @@ export function SiteSidebar({
               }}
               aria-expanded={filterOpen}
               className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors duration-200 ${
-                filter === 'all'
-                  ? 'border-hairline text-ink-muted hover:text-ink'
-                  : 'border-solar/50 text-solar'
+                filter === 'all' ? 'border-hairline text-ink-muted hover:text-ink' : 'border-solar/50 text-solar'
               }`}
             >
               <Filter size={11} strokeWidth={1.9} />
@@ -314,14 +313,14 @@ export function SiteSidebar({
             <p className="text-[12px] text-ink-muted">
               {sites.length === 0 ? 'No roofs yet.' : 'No roofs match this filter.'}
             </p>
-            <p className="mt-1.5 text-[11.5px] text-ink-faint">Draw a roof polygon on the map to start planning.</p>
+            <p className="mt-1.5 text-[11.5px] text-ink-faint">Draw a roof on the map to start planning.</p>
           </div>
         )}
       </div>
 
       <div className="border-t border-hairline px-5 py-3">
         <span className="text-[11.5px] text-ink-faint">
-          {visible.length} site{visible.length === 1 ? '' : 's'}
+          {visible.length} roof{visible.length === 1 ? '' : 's'}
           {visible.length !== sites.length ? ` of ${sites.length}` : ''}
         </span>
       </div>
