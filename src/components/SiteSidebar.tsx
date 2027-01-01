@@ -32,7 +32,7 @@ const SORTS: Array<{ id: SortMode; label: string }> = [
 ];
 
 /** Normalises a roof ring into a compact 44x34 SVG outline thumbnail. */
-export function thumbnailPath(polygon: LatLng[], width = 44, height = 34, pad = 4): string {
+function thumbnailPath(polygon: LatLng[], width = 44, height = 34, pad = 4): string {
   if (polygon.length < 3) return '';
   const lats = polygon.map((p) => p.lat);
   const lngs = polygon.map((p) => p.lng);
