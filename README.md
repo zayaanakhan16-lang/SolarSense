@@ -1,1 +1,1 @@
-# GridSense
+# SolarSense
